@@ -17,6 +17,7 @@ import logging
 
 from trailhead.services.indexing.adapters.base import LanguageAdapter
 from trailhead.services.indexing.adapters.registry import (
+    finalize_graph,
     has_adapter,
     get_adapter,
     parse_file,
@@ -84,6 +85,7 @@ __all__ = [
     "BashAdapter",
     "HTMLAdapter",
     "AnsibleAdapter",
+    "finalize_graph",
     "has_adapter",
     "get_adapter",
     "parse_file",

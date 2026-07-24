@@ -171,3 +171,11 @@ class LanguageAdapter(ABC):
     def parse(self, path: Path, graph: PropertyGraph) -> Vertex:
         """Parse *path*, populate *graph*, and return the module vertex."""
         ...
+
+    def finalize(self, graph: PropertyGraph) -> None:
+        """Finalize graph-level relationships after all files are parsed.
+
+        Most adapters do not need a post-pass. Adapters that resolve cross-file
+        references can override this hook.
+        """
+        return None

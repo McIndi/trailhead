@@ -88,13 +88,65 @@ register for `.yml`/`.yaml` unconditionally.
 - Validation run:
   - `pytest -q src/tests/test_ansible_adapter.py` → 12 passed
 
+### Completed execution slice: Phase 3a (post-pass finalize hook + `import_playbook` edges)
+
+- Added `LanguageAdapter.finalize(graph)` default no-op hook in
+  `adapters/base.py` for optional graph-wide post-processing.
+- Added `finalize_graph(graph)` in `adapters/registry.py` and exported it from
+  `adapters/__init__.py`.
+- Updated `walker.index_directory` to run `finalize_graph(graph)` after file
+  parse iteration, enabling cross-file resolution after all module vertices
+  exist.
+- Implemented deferred `import_playbook` edge resolution in
+  `adapters/ansible.py`:
+  - parse phase captures top-level `import_playbook` targets on the module vertex
+  - finalize phase resolves targets relative to the source playbook and emits
+    `imports` edges module→module when resolvable
+  - unresolved/Jinja targets emit `external` vertices via `_add_external`
+- Added Phase 3a integration coverage in `src/tests/test_ansible_adapter.py`:
+  - `index_directory` resolves `import_playbook` to a concrete module edge even
+    when target file is parsed later in alphabetical order
+  - Jinja templated `import_playbook` target degrades to an `external` import
+- Validation run:
+  - `pytest -q src/tests/test_ansible_adapter.py` → 14 passed
+  - `pytest -q src/tests/test_indexing.py -k TestAdapterDispatch` → 6 passed
+
+### Completed execution slice: Phase 3b reliability and CI hardening
+
+- Fixed incremental/full persistence mismatch for adapter scratch properties:
+  - added private-key filtering (`_`-prefixed keys) in sqlite persistence paths
+    so internal staging fields (including `_ansible_import_playbook_targets`) are
+    never written to `vertices.properties_json`
+  - applied to both full graph persist and incremental slice upsert for
+    consistent rows regardless of indexing mode
+- Fixed `import_playbook` phantom symbol emission in `AnsibleAdapter`:
+  - `import_playbook` no longer qualifies as a play mapping
+  - list documents with only import directives now route through playbook logic
+    for edge extraction without producing synthetic `kind="play"` vertices
+- Hardened live indexing worker loop:
+  - `_worker_loop` now catches/logs per-batch exceptions and continues instead
+    of terminating the worker thread on first malformed input
+- Closed CI dependency gap:
+  - added `ruamel.yaml>=0.18` to the `dev` extra used by
+    `.github/workflows/publish.yml` test job (`pip install -e ".[dev]"`)
+- Added regression coverage:
+  - incremental `reindex_file` strips internal properties before persistence
+  - worker loop continues processing after a failed batch
+  - `- import_playbook: ...` parse path emits imports edges without creating
+    play vertices
+  - malformed-Ansible-shaped input test captures the failure mode that used to
+    terminate watch-mode worker execution without the new guard
+- Validation runs:
+  - `pytest -q src/tests/test_ansible_adapter.py src/tests/test_live_indexer.py` → 25 passed
+  - `pytest -q` → 136 passed
+
 ### Status
 
 - Phase 1 implementation: complete.
 - Phase 2 core (adapter + packaging + focused tests): complete.
 - Phase 2 hardening (regression and dependency-signal fixes): complete.
-- Phase 3 (cross-file edges): not started.
-- Phase 4 (README/docs + broader fixture matrix + optional-adapter absence tests): not started.
+- Phase 3 (cross-file edges): in progress (`import_playbook` and reliability fixes complete; include/import tasks, role edges, and notify->handler remain).
+- Phase 4 (README/docs + broader fixture matrix + optional-adapter absence tests): in progress (CI/dev dependency alignment and additional regression fixtures complete).
 
 ---
 

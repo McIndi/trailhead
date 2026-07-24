@@ -53,3 +53,15 @@ def parse_file(path: Path, graph: PropertyGraph) -> Vertex:
             f"No language adapter registered for {path.suffix!r} files ({path})"
         )
     return adapter.parse(path, graph)
+
+
+def finalize_graph(graph: PropertyGraph) -> None:
+    """Run each registered adapter's post-parse finalize hook once."""
+    seen: set[int] = set()
+    for adapters in _registry.values():
+        for adapter in adapters:
+            marker = id(adapter)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            adapter.finalize(graph)

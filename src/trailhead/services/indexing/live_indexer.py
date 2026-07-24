@@ -195,6 +195,8 @@ class LiveIndexer:
                 continue
             try:
                 self.reindex_paths(paths)
+            except Exception:
+                logger.exception("Worker failed to reindex batch; continuing")
             finally:
                 self._change_queue.task_done()
         logger.info("Indexer worker exited")

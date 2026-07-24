@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 from trailhead.services.indexing.graph import PropertyGraph
+from trailhead.services.indexing.adapters import finalize_graph
 from trailhead.services.indexing.adapters import parse_file
 from trailhead.services.indexing.discovery import discover_source_files
 
@@ -39,5 +40,7 @@ def index_directory(root: Path, graph: PropertyGraph | None = None) -> PropertyG
             len(files),
             ", ".join(p.name for p in failed),
         )
+
+    finalize_graph(graph)
 
     return graph

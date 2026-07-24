@@ -142,7 +142,7 @@ def persist_graph(
         conn.executemany(
             "INSERT OR REPLACE INTO vertices(id, label, properties_json) VALUES (?, ?, ?)",
             [
-                (v.id, v.label, json.dumps(v.properties, sort_keys=True))
+                (v.id, v.label, json.dumps(_persistable_properties(v.properties), sort_keys=True))
                 for v in graph.vertices()
             ],
         )
@@ -404,7 +404,8 @@ def _upsert_graph_slice(
     embedding_candidates: list[tuple[str, str, str]] = []
 
     for vertex in graph.vertices():
-        properties_json = json.dumps(vertex.properties, sort_keys=True)
+        persisted_props = _persistable_properties(vertex.properties)
+        properties_json = json.dumps(persisted_props, sort_keys=True)
         if vertex.label == "external":
             existing_row = conn.execute(
                 """
@@ -413,7 +414,7 @@ def _upsert_graph_slice(
                   AND json_extract(properties_json, '$.name') = ?
                 LIMIT 1
                 """,
-                (vertex.properties.get("name"),),
+                (persisted_props.get("name"),),
             ).fetchone()
             if existing_row is not None:
                 vertex_id_map[vertex.id] = str(existing_row[0])
@@ -450,6 +451,19 @@ def _upsert_graph_slice(
     )
 
     return embedding_candidates
+
+
+def _persistable_properties(properties: dict[str, object]) -> dict[str, object]:
+    """Return vertex properties safe to persist.
+
+    Keys prefixed with '_' are treated as adapter scratch state and excluded
+    from persisted graph rows.
+    """
+    return {
+        key: value
+        for key, value in properties.items()
+        if not key.startswith("_")
+    }
 
 
 def _persist_embedding_candidates(

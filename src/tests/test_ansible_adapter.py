@@ -178,6 +178,45 @@ class TestAnsibleAdapterParse:
         tasks = [v for v in graph.vertices("function") if v.properties.get("kind") == "task"]
         assert len(tasks) == 1
 
+    def test_parse_import_playbook_directive_does_not_emit_play_vertex(self, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.graph import PropertyGraph
+
+        playbook = tmp_path / "site.yml"
+        playbook.write_text("- import_playbook: other.yml\n")
+
+        graph = PropertyGraph()
+        module_v = AnsibleAdapter().parse(playbook, graph)
+        AnsibleAdapter().finalize(graph)
+
+        plays = [
+            vertex
+            for vertex in graph.vertices("function")
+            if vertex.properties.get("kind") == "play"
+        ]
+        imports = graph.out_edges(module_v, "imports")
+
+        assert plays == []
+        assert len(imports) == 1
+        assert imports[0].in_v.label == "external"
+
+    def test_malformed_ansible_shaped_input_matches_but_parse_raises(self, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.graph import PropertyGraph
+
+        playbook = tmp_path / "site.yml"
+        playbook.write_text(
+            "- hosts: all\n"
+            "  tasks: [\n"
+        )
+
+        assert AnsibleAdapter.matches(playbook) is True
+
+        with pytest.raises(Exception):
+            AnsibleAdapter().parse(playbook, PropertyGraph())
+
 
 class TestAnsibleAdapterIntegration:
     def test_index_directory_excludes_negative_yaml_fixtures(self, monkeypatch, tmp_path):
@@ -234,3 +273,62 @@ class TestAnsibleAdapterIntegration:
         finally:
             monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
             importlib.reload(adapters_pkg)
+
+    def test_index_directory_resolves_import_playbook_to_module_edge(self, monkeypatch, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        root = tmp_path / "src"
+        root.mkdir()
+        main = root / "a-main.yml"
+        child = root / "z-child.yml"
+
+        main.write_text("- import_playbook: z-child.yml\n")
+        child.write_text(
+            "- hosts: all\n"
+            "  tasks:\n"
+            "    - name: Echo\n"
+            "      ansible.builtin.debug:\n"
+            "        msg: hi\n"
+        )
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AnsibleAdapter())
+
+        graph = index_directory(root)
+        module_by_path = {
+            v.properties.get("path"): v
+            for v in graph.vertices("module")
+            if v.properties.get("path")
+        }
+        main_v = module_by_path[str(main.resolve())]
+        child_v = module_by_path[str(child.resolve())]
+
+        imports = graph.out_edges(main_v, "imports")
+        assert any(edge.in_v.id == child_v.id for edge in imports)
+
+    def test_index_directory_import_playbook_jinja_target_becomes_external(self, monkeypatch, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        root = tmp_path / "src"
+        root.mkdir()
+        main = root / "site.yml"
+        target_expr = "{{ playbook_dir }}/child.yml"
+        main.write_text(f"- import_playbook: '{target_expr}'\n")
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AnsibleAdapter())
+
+        graph = index_directory(root)
+        module_v = next(v for v in graph.vertices("module") if v.properties.get("path") == str(main.resolve()))
+
+        imports = graph.out_edges(module_v, "imports")
+        external_targets = [edge.in_v for edge in imports if edge.in_v.label == "external"]
+        assert any(v.properties.get("name") == target_expr for v in external_targets)

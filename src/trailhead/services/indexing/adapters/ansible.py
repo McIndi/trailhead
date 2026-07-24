@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from trailhead.services.indexing.adapters.base import LanguageAdapter
+from trailhead.services.indexing.adapters.base import _add_external
 from trailhead.services.indexing.graph import PropertyGraph, Vertex
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ _WEAK_HINT_DIRS = {"group_vars", "host_vars", "tasks", "handlers"}
 _TIER1_REJECT_RE = re.compile(r"^(apiVersion|services|jobs|openapi|swagger)\s*:")
 _TIER1_PLAY_KEYS_RE = re.compile(r"^\s{0,4}(hosts|tasks|roles|import_playbook)\s*:")
 _TIER1_TASK_KEYS_RE = re.compile(r"^\s{0,4}(include_tasks|import_tasks|include_role|block|notify)\s*:")
+_DEFERRED_IMPORTS_KEY = "_ansible_import_playbook_targets"
 
 _TASK_CONTROL_KEYS = {
     "name",
@@ -111,14 +113,52 @@ class AnsibleAdapter(LanguageAdapter):
 
         module_v = graph.add_vertex("module", **module_props)
 
+        import_targets = _collect_import_playbook_targets(data)
+        if import_targets:
+            module_v.properties[_DEFERRED_IMPORTS_KEY] = import_targets
+
         if isinstance(data, list):
-            if any(_is_play_mapping(item) for item in data if isinstance(item, dict)):
+            if import_targets or any(_is_play_mapping(item) for item in data if isinstance(item, dict)):
                 self._parse_playbook_list(path, data, graph, module_v)
             else:
                 item_kind = "handler" if _is_handler_file(path) else "task"
                 self._parse_task_list(path, data, graph, module_v, item_kind=item_kind)
 
         return module_v
+
+    def finalize(self, graph: PropertyGraph) -> None:
+        modules_by_path: dict[str, Vertex] = {}
+        for vertex in graph.vertices("module"):
+            path_value = vertex.properties.get("path")
+            if isinstance(path_value, str) and path_value:
+                modules_by_path[path_value] = vertex
+
+        for module_v in graph.vertices("module"):
+            path_value = module_v.properties.get("path")
+            if not isinstance(path_value, str) or not path_value:
+                continue
+
+            raw_targets = module_v.properties.pop(_DEFERRED_IMPORTS_KEY, None)
+            if not isinstance(raw_targets, list):
+                continue
+
+            source_path = Path(path_value)
+            for raw_target in raw_targets:
+                if not isinstance(raw_target, str):
+                    continue
+                target = raw_target.strip()
+                if not target:
+                    continue
+                if "{{" in target:
+                    _add_external(target, module_v, graph)
+                    continue
+
+                resolved = _resolve_import_playbook_target(source_path, target)
+                target_v = modules_by_path.get(str(resolved))
+                if target_v is not None:
+                    graph.add_edge("imports", module_v, target_v)
+                else:
+                    _add_external(target, module_v, graph)
 
     def _parse_playbook_list(
         self,
@@ -184,6 +224,36 @@ def _module_identity(path: Path) -> tuple[str, str]:
     if role_name:
         return role_name, "role"
     return path.stem, "playbook"
+
+
+def _collect_import_playbook_targets(data: Any) -> list[str]:
+    if not isinstance(data, list):
+        return []
+
+    targets: list[str] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        value = item.get("import_playbook")
+        if isinstance(value, str) and value.strip():
+            targets.append(value.strip())
+    return targets
+
+
+def _resolve_import_playbook_target(source_path: Path, target: str) -> Path:
+    target_path = Path(target)
+    if target_path.is_absolute():
+        return target_path.resolve()
+
+    candidate = (source_path.parent / target_path).resolve()
+    if candidate.suffix:
+        return candidate
+
+    yaml_candidate = candidate.with_suffix(".yml")
+    if yaml_candidate.exists():
+        return yaml_candidate
+
+    return candidate
 
 
 def _role_docstring(path: Path, data: Any) -> str | None:
@@ -300,7 +370,7 @@ def _tier2_structural_decision(path: Path) -> bool:
 
 
 def _is_play_mapping(item: dict[str, Any]) -> bool:
-    return any(key in item for key in ("hosts", "tasks", "roles", "import_playbook"))
+    return any(key in item for key in ("hosts", "tasks", "roles"))
 
 
 def _is_task_like_mapping(item: dict[str, Any]) -> bool:

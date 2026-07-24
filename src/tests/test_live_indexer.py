@@ -57,6 +57,44 @@ class TestReindexFile:
         assert remaining == 0
         assert indexed_files == 0
 
+    def test_reindex_file_strips_internal_properties_before_persist(self, tmp_path, monkeypatch):
+        from trailhead.services.indexing.adapters.base import LanguageAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.sqlite_store import reindex_file
+
+        class ScratchAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            def parse(self, path, graph):
+                return graph.add_vertex(
+                    "module",
+                    name="scratch",
+                    path=str(path),
+                    kind="fixture",
+                    _scratch_state=["deferred", "data"],
+                )
+
+        source = tmp_path / "example.xlang"
+        db = tmp_path / "graph.db"
+        source.write_text("fixture")
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(ScratchAdapter())
+
+        vertex_count, embedding_count = reindex_file(db, source)
+        assert vertex_count == 1
+        assert embedding_count == 0
+
+        with sqlite3.connect(db) as conn:
+            row = conn.execute(
+                "SELECT properties_json FROM vertices WHERE label = 'module' AND path = ?",
+                (str(source.resolve()),),
+            ).fetchone()
+
+        assert row is not None
+        payload = row[0]
+        assert '"_scratch_state"' not in payload
+
 
 class TestLiveIndexerThreading:
     def test_start_launches_separate_watcher_and_worker_threads(self, tmp_path, monkeypatch):
@@ -143,6 +181,38 @@ class TestLiveIndexerThreading:
         service.stop()
 
         assert reindexed == []
+
+    def test_worker_loop_continues_after_reindex_exception(self, tmp_path, monkeypatch):
+        from trailhead.services.indexing.live_indexer import LiveIndexer
+
+        root = tmp_path / "src"
+        root.mkdir()
+        db = tmp_path / "graph.db"
+
+        service = LiveIndexer(root=root, db_path=db)
+        bad = root / "bad.yml"
+        good = root / "good.py"
+
+        processed: list[set[Path]] = []
+        calls = {"count": 0}
+
+        def flaky_reindex(paths):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise ValueError("malformed ansible payload")
+            processed.append(paths)
+
+        monkeypatch.setattr(service, "reindex_paths", flaky_reindex)
+
+        service._change_queue.put({bad})
+        service._change_queue.put({good})
+        service._stop_event.set()
+
+        service._worker_loop()
+
+        assert calls["count"] == 2
+        assert len(processed) == 1
+        assert {p.name for p in processed[0]} == {"good.py"}
 
 
 class TestLiveIndexer:
