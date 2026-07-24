@@ -140,12 +140,47 @@ register for `.yml`/`.yaml` unconditionally.
   - `pytest -q src/tests/test_ansible_adapter.py src/tests/test_live_indexer.py` → 25 passed
   - `pytest -q` → 136 passed
 
+### Completed execution slice: Phase 3c include/import task-module edges
+
+- Extended deferred cross-file resolution in `adapters/ansible.py` to handle
+  task-level module imports:
+  - captures `include_tasks`, `import_tasks`, and `include_vars` targets during
+    parse and stages them on module vertices
+  - resolves staged targets in `finalize()` to `imports` edges from the
+    including module to the target module
+  - supports string targets and mapping-form task includes using `file:`
+  - keeps Jinja path expressions (`{{ ... }}`) as explicit `external` imports
+- Refactored finalize target resolution to reuse one module-path index and one
+  shared resolver path for deferred target keys. This addresses the known future
+  hot spot where additional deferred collections (`roles`, `notify`) would
+  otherwise repeat per-key full scans.
+- Expanded Phase 3 integration coverage in `src/tests/test_ansible_adapter.py`:
+  - include/import task directives resolve to concrete module `imports` edges
+  - Jinja include target degrades to `external` without crashes
+
+### Completed execution slice: Phase 3c follow-up (FQCN keys + dedup)
+
+- Fixed include/import directive key matching for collection-qualified forms:
+  - `ansible.builtin.include_tasks` and `ansible.builtin.import_tasks` now
+    resolve exactly like short forms
+  - matching is based on the final directive segment so collection aliases are
+    handled consistently
+- Added finalize-level deduplication for `imports` edges across all deferred
+  import sources, so repeated includes/imports do not inflate edge counts:
+  - duplicate module->module imports now collapse to a single edge
+  - duplicate module->external imports also collapse to a single edge
+- Collapsed identical relative-path import resolvers into one shared helper,
+  reducing duplicated logic ahead of upcoming Phase 3 role-resolution work.
+- Expanded integration coverage in `src/tests/test_ansible_adapter.py`:
+  - FQCN include/import directives produce concrete module imports edges
+  - repeated include/import of the same target yields one imports edge
+
 ### Status
 
 - Phase 1 implementation: complete.
 - Phase 2 core (adapter + packaging + focused tests): complete.
 - Phase 2 hardening (regression and dependency-signal fixes): complete.
-- Phase 3 (cross-file edges): in progress (`import_playbook` and reliability fixes complete; include/import tasks, role edges, and notify->handler remain).
+- Phase 3 (cross-file edges): in progress (`import_playbook` and include/import task edges complete; role edges and notify->handler remain).
 - Phase 4 (README/docs + broader fixture matrix + optional-adapter absence tests): in progress (CI/dev dependency alignment and additional regression fixtures complete).
 
 ---

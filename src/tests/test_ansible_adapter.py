@@ -332,3 +332,178 @@ class TestAnsibleAdapterIntegration:
         imports = graph.out_edges(module_v, "imports")
         external_targets = [edge.in_v for edge in imports if edge.in_v.label == "external"]
         assert any(v.properties.get("name") == target_expr for v in external_targets)
+
+    def test_index_directory_resolves_include_and_import_tasks_to_module_edges(self, monkeypatch, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        root = tmp_path / "src"
+        root.mkdir()
+        main = root / "site.yml"
+        include_dir = root / "tasks"
+        include_dir.mkdir()
+        include_plain = include_dir / "plain.yml"
+        include_dict = include_dir / "dict.yml"
+
+        main.write_text(
+            "- hosts: all\n"
+            "  tasks:\n"
+            "    - include_tasks: tasks/plain\n"
+            "    - import_tasks:\n"
+            "        file: tasks/dict.yml\n"
+        )
+        include_plain.write_text(
+            "- name: Plain include task\n"
+            "  ansible.builtin.debug:\n"
+            "    msg: plain\n"
+        )
+        include_dict.write_text(
+            "- name: Dict include task\n"
+            "  ansible.builtin.debug:\n"
+            "    msg: dict\n"
+        )
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AnsibleAdapter())
+
+        graph = index_directory(root)
+        module_by_path = {
+            v.properties.get("path"): v
+            for v in graph.vertices("module")
+            if v.properties.get("path")
+        }
+        main_v = module_by_path[str(main.resolve())]
+        include_plain_v = module_by_path[str(include_plain.resolve())]
+        include_dict_v = module_by_path[str(include_dict.resolve())]
+
+        imports = graph.out_edges(main_v, "imports")
+        imported_ids = {edge.in_v.id for edge in imports}
+        assert include_plain_v.id in imported_ids
+        assert include_dict_v.id in imported_ids
+
+    def test_index_directory_include_tasks_jinja_target_becomes_external(self, monkeypatch, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        root = tmp_path / "src"
+        root.mkdir()
+        main = root / "site.yml"
+        target_expr = "{{ role_path }}/tasks/runtime.yml"
+        main.write_text(
+            "- hosts: all\n"
+            "  tasks:\n"
+            f"    - include_tasks: '{target_expr}'\n"
+        )
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AnsibleAdapter())
+
+        graph = index_directory(root)
+        module_v = next(v for v in graph.vertices("module") if v.properties.get("path") == str(main.resolve()))
+
+        imports = graph.out_edges(module_v, "imports")
+        external_targets = [edge.in_v for edge in imports if edge.in_v.label == "external"]
+        assert any(v.properties.get("name") == target_expr for v in external_targets)
+
+    def test_index_directory_resolves_fqcn_include_and_import_tasks_to_module_edges(self, monkeypatch, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        root = tmp_path / "src"
+        root.mkdir()
+        main = root / "site.yml"
+        include_dir = root / "tasks"
+        include_dir.mkdir()
+        include_a = include_dir / "a.yml"
+        include_b = include_dir / "b.yml"
+
+        main.write_text(
+            "- hosts: all\n"
+            "  tasks:\n"
+            "    - ansible.builtin.include_tasks: tasks/a\n"
+            "    - ansible.builtin.import_tasks:\n"
+            "        file: tasks/b.yml\n"
+        )
+        include_a.write_text(
+            "- name: Include A\n"
+            "  ansible.builtin.debug:\n"
+            "    msg: a\n"
+        )
+        include_b.write_text(
+            "- name: Include B\n"
+            "  ansible.builtin.debug:\n"
+            "    msg: b\n"
+        )
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AnsibleAdapter())
+
+        graph = index_directory(root)
+        module_by_path = {
+            v.properties.get("path"): v
+            for v in graph.vertices("module")
+            if v.properties.get("path")
+        }
+        main_v = module_by_path[str(main.resolve())]
+        include_a_v = module_by_path[str(include_a.resolve())]
+        include_b_v = module_by_path[str(include_b.resolve())]
+
+        imports = graph.out_edges(main_v, "imports")
+        imported_ids = {edge.in_v.id for edge in imports}
+        assert include_a_v.id in imported_ids
+        assert include_b_v.id in imported_ids
+
+    def test_index_directory_deduplicates_repeated_include_import_edges(self, monkeypatch, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        root = tmp_path / "src"
+        root.mkdir()
+        main = root / "site.yml"
+        include_dir = root / "tasks"
+        include_dir.mkdir()
+        common = include_dir / "common.yml"
+
+        main.write_text(
+            "- hosts: all\n"
+            "  tasks:\n"
+            "    - include_tasks: tasks/common\n"
+            "- hosts: web\n"
+            "  tasks:\n"
+            "    - import_tasks: tasks/common.yml\n"
+            "    - ansible.builtin.include_tasks:\n"
+            "        file: tasks/common.yml\n"
+        )
+        common.write_text(
+            "- name: Common\n"
+            "  ansible.builtin.debug:\n"
+            "    msg: common\n"
+        )
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AnsibleAdapter())
+
+        graph = index_directory(root)
+        module_by_path = {
+            v.properties.get("path"): v
+            for v in graph.vertices("module")
+            if v.properties.get("path")
+        }
+        main_v = module_by_path[str(main.resolve())]
+        common_v = module_by_path[str(common.resolve())]
+
+        imports = graph.out_edges(main_v, "imports")
+        common_edges = [edge for edge in imports if edge.in_v.id == common_v.id]
+        assert len(common_edges) == 1

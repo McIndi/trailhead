@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 from trailhead.services.indexing.adapters.base import LanguageAdapter
-from trailhead.services.indexing.adapters.base import _add_external
 from trailhead.services.indexing.graph import PropertyGraph, Vertex
 
 logger = logging.getLogger(__name__)
@@ -31,8 +30,12 @@ _WEAK_HINT_DIRS = {"group_vars", "host_vars", "tasks", "handlers"}
 
 _TIER1_REJECT_RE = re.compile(r"^(apiVersion|services|jobs|openapi|swagger)\s*:")
 _TIER1_PLAY_KEYS_RE = re.compile(r"^\s{0,4}(hosts|tasks|roles|import_playbook)\s*:")
-_TIER1_TASK_KEYS_RE = re.compile(r"^\s{0,4}(include_tasks|import_tasks|include_role|block|notify)\s*:")
+_TIER1_TASK_KEYS_RE = re.compile(
+    r"^\s{0,4}((?:[A-Za-z_][\w]*\.)*(include_tasks|import_tasks|include_role)|block|notify)\s*:"
+)
 _DEFERRED_IMPORTS_KEY = "_ansible_import_playbook_targets"
+_DEFERRED_MODULE_IMPORTS_KEY = "_ansible_module_import_targets"
+_TASK_IMPORT_KEYS = ("include_tasks", "import_tasks", "include_vars")
 
 _TASK_CONTROL_KEYS = {
     "name",
@@ -122,7 +125,7 @@ class AnsibleAdapter(LanguageAdapter):
                 self._parse_playbook_list(path, data, graph, module_v)
             else:
                 item_kind = "handler" if _is_handler_file(path) else "task"
-                self._parse_task_list(path, data, graph, module_v, item_kind=item_kind)
+                self._parse_task_list(path, data, graph, module_v, module_v, item_kind=item_kind)
 
         return module_v
 
@@ -133,32 +136,73 @@ class AnsibleAdapter(LanguageAdapter):
             if isinstance(path_value, str) and path_value:
                 modules_by_path[path_value] = vertex
 
+        externals_by_name: dict[str, Vertex] = {}
+        for vertex in graph.vertices("external"):
+            name_value = vertex.properties.get("name")
+            if isinstance(name_value, str) and name_value:
+                externals_by_name[name_value] = vertex
+
+        seen_import_pairs = {
+            (edge.out_v.id, edge.in_v.id)
+            for edge in graph.edges("imports")
+        }
+
         for module_v in graph.vertices("module"):
-            path_value = module_v.properties.get("path")
-            if not isinstance(path_value, str) or not path_value:
+            self._resolve_module_imports(
+                graph,
+                module_v,
+                modules_by_path,
+                externals_by_name,
+                seen_import_pairs,
+                deferred_key=_DEFERRED_IMPORTS_KEY,
+            )
+            self._resolve_module_imports(
+                graph,
+                module_v,
+                modules_by_path,
+                externals_by_name,
+                seen_import_pairs,
+                deferred_key=_DEFERRED_MODULE_IMPORTS_KEY,
+            )
+
+    def _resolve_module_imports(
+        self,
+        graph: PropertyGraph,
+        module_v: Vertex,
+        modules_by_path: dict[str, Vertex],
+        externals_by_name: dict[str, Vertex],
+        seen_import_pairs: set[tuple[str, str]],
+        *,
+        deferred_key: str,
+    ) -> None:
+        path_value = module_v.properties.get("path")
+        if not isinstance(path_value, str) or not path_value:
+            return
+
+        raw_targets = module_v.properties.pop(deferred_key, None)
+        if not isinstance(raw_targets, list):
+            return
+
+        source_path = Path(path_value)
+        for raw_target in raw_targets:
+            if not isinstance(raw_target, str):
                 continue
 
-            raw_targets = module_v.properties.pop(_DEFERRED_IMPORTS_KEY, None)
-            if not isinstance(raw_targets, list):
+            target = raw_target.strip()
+            if not target:
+                continue
+            if "{{" in target:
+                target_v = _get_or_create_external_vertex(graph, externals_by_name, target)
+                _add_import_edge_once(graph, module_v, target_v, seen_import_pairs)
                 continue
 
-            source_path = Path(path_value)
-            for raw_target in raw_targets:
-                if not isinstance(raw_target, str):
-                    continue
-                target = raw_target.strip()
-                if not target:
-                    continue
-                if "{{" in target:
-                    _add_external(target, module_v, graph)
-                    continue
-
-                resolved = _resolve_import_playbook_target(source_path, target)
-                target_v = modules_by_path.get(str(resolved))
-                if target_v is not None:
-                    graph.add_edge("imports", module_v, target_v)
-                else:
-                    _add_external(target, module_v, graph)
+            resolved = _resolve_relative_module_target(source_path, target)
+            target_v = _find_module_vertex_for_path(modules_by_path, resolved)
+            if target_v is not None:
+                _add_import_edge_once(graph, module_v, target_v, seen_import_pairs)
+            else:
+                target_v = _get_or_create_external_vertex(graph, externals_by_name, target)
+                _add_import_edge_once(graph, module_v, target_v, seen_import_pairs)
 
     def _parse_playbook_list(
         self,
@@ -183,8 +227,22 @@ class AnsibleAdapter(LanguageAdapter):
             )
             graph.add_edge("defines", module_v, play_v)
 
-            self._parse_task_list(path, play.get("tasks"), graph, play_v, item_kind="task")
-            self._parse_task_list(path, play.get("handlers"), graph, play_v, item_kind="handler")
+            self._parse_task_list(
+                path,
+                play.get("tasks"),
+                graph,
+                play_v,
+                module_v,
+                item_kind="task",
+            )
+            self._parse_task_list(
+                path,
+                play.get("handlers"),
+                graph,
+                play_v,
+                module_v,
+                item_kind="handler",
+            )
 
     def _parse_task_list(
         self,
@@ -192,6 +250,7 @@ class AnsibleAdapter(LanguageAdapter):
         task_items: Any,
         graph: PropertyGraph,
         owner_v: Vertex,
+        module_v: Vertex,
         *,
         item_kind: str,
     ) -> None:
@@ -201,6 +260,11 @@ class AnsibleAdapter(LanguageAdapter):
         for item in task_items:
             if not isinstance(item, dict):
                 continue
+
+            import_target = _task_import_target(item)
+            if import_target:
+                module_v.properties.setdefault(_DEFERRED_MODULE_IMPORTS_KEY, []).append(import_target)
+
             line = _node_line(item)
             module_name = _task_module_name(item)
             task_name = str(item.get("name") or f"{module_name} ({path.name}:{line})")
@@ -240,20 +304,93 @@ def _collect_import_playbook_targets(data: Any) -> list[str]:
     return targets
 
 
-def _resolve_import_playbook_target(source_path: Path, target: str) -> Path:
+def _task_import_target(task_mapping: dict[str, Any]) -> str | None:
+    for raw_key, value in task_mapping.items():
+        key = str(raw_key)
+        if not _is_task_import_key(key):
+            continue
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+
+        if isinstance(value, dict):
+            file_value = value.get("file")
+            if isinstance(file_value, str) and file_value.strip():
+                return file_value.strip()
+
+    return None
+
+
+def _is_task_import_key(key: str) -> bool:
+    return key.rsplit(".", 1)[-1] in _TASK_IMPORT_KEYS
+
+
+def _resolve_relative_module_target(source_path: Path, target: str) -> Path:
     target_path = Path(target)
     if target_path.is_absolute():
         return target_path.resolve()
 
     candidate = (source_path.parent / target_path).resolve()
+    return _normalize_yaml_candidate(candidate)
+
+
+def _get_or_create_external_vertex(
+    graph: PropertyGraph,
+    externals_by_name: dict[str, Vertex],
+    name: str,
+) -> Vertex:
+    existing = externals_by_name.get(name)
+    if existing is not None:
+        return existing
+
+    created = graph.add_vertex("external", name=name)
+    externals_by_name[name] = created
+    return created
+
+
+def _add_import_edge_once(
+    graph: PropertyGraph,
+    source_v: Vertex,
+    target_v: Vertex,
+    seen_import_pairs: set[tuple[str, str]],
+) -> None:
+    pair = (source_v.id, target_v.id)
+    if pair in seen_import_pairs:
+        return
+
+    seen_import_pairs.add(pair)
+    graph.add_edge("imports", source_v, target_v)
+
+
+def _normalize_yaml_candidate(candidate: Path) -> Path:
     if candidate.suffix:
         return candidate
 
-    yaml_candidate = candidate.with_suffix(".yml")
+    yml_candidate = candidate.with_suffix(".yml")
+    if yml_candidate.exists():
+        return yml_candidate
+
+    yaml_candidate = candidate.with_suffix(".yaml")
     if yaml_candidate.exists():
         return yaml_candidate
 
     return candidate
+
+
+def _find_module_vertex_for_path(modules_by_path: dict[str, Vertex], resolved: Path) -> Vertex | None:
+    resolved_key = str(resolved)
+    direct_match = modules_by_path.get(resolved_key)
+    if direct_match is not None:
+        return direct_match
+
+    if resolved.suffix:
+        return None
+
+    for suffix in (".yml", ".yaml"):
+        alternate = modules_by_path.get(str(resolved.with_suffix(suffix)))
+        if alternate is not None:
+            return alternate
+
+    return None
 
 
 def _role_docstring(path: Path, data: Any) -> str | None:
@@ -376,7 +513,16 @@ def _is_play_mapping(item: dict[str, Any]) -> bool:
 def _is_task_like_mapping(item: dict[str, Any]) -> bool:
     if _task_module_name(item):
         return True
-    return any(key in item for key in ("block", "include_tasks", "import_tasks", "include_role", "notify", "when"))
+
+    if any(key in item for key in ("block", "notify", "when")):
+        return True
+
+    for key in item.keys():
+        base_key = str(key).rsplit(".", 1)[-1]
+        if base_key in {"include_tasks", "import_tasks", "include_role"}:
+            return True
+
+    return False
 
 
 def _task_module_name(task_mapping: dict[str, Any]) -> str:
