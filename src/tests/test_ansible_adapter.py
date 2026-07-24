@@ -51,6 +51,18 @@ class TestAnsibleAdapterMatches:
 
         assert AnsibleAdapter.matches(playbook) is False
 
+    def test_matches_returns_false_for_truncated_yaml(self, tmp_path):
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+
+        playbook = tmp_path / "site.yml"
+        banner = "".join(f"# banner {index}\n" for index in range(150))
+        playbook.write_text(
+            banner
+            + "items: [\n"
+        )
+
+        assert AnsibleAdapter.matches(playbook) is False
+
     def test_oversized_playbook_accepted_via_tier1_without_structural_parse(self, monkeypatch, tmp_path):
         from trailhead.services.indexing.adapters import ansible as ansible_mod
         from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
@@ -507,3 +519,103 @@ class TestAnsibleAdapterIntegration:
         imports = graph.out_edges(main_v, "imports")
         common_edges = [edge for edge in imports if edge.in_v.id == common_v.id]
         assert len(common_edges) == 1
+
+    def test_index_directory_resolves_roles_and_include_role_to_module_edges(self, monkeypatch, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        root = tmp_path / "src"
+        root.mkdir()
+        main = root / "site.yml"
+        web_task = root / "roles" / "web" / "tasks" / "main.yml"
+        api_task = root / "roles" / "api" / "tasks" / "main.yml"
+
+        web_task.parent.mkdir(parents=True)
+        api_task.parent.mkdir(parents=True)
+        main.write_text(
+            "- hosts: all\n"
+            "  roles:\n"
+            "    - web\n"
+            "  tasks:\n"
+            "    - include_role:\n"
+            "        name: api\n"
+        )
+        web_task.write_text(
+            "- name: Web setup\n"
+            "  ansible.builtin.debug:\n"
+            "    msg: web\n"
+        )
+        api_task.write_text(
+            "- name: API setup\n"
+            "  ansible.builtin.debug:\n"
+            "    msg: api\n"
+        )
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AnsibleAdapter())
+
+        graph = index_directory(root)
+        module_by_path = {
+            v.properties.get("path"): v
+            for v in graph.vertices("module")
+            if v.properties.get("path")
+        }
+        main_v = module_by_path[str(main.resolve())]
+        web_v = module_by_path[str(web_task.resolve())]
+        api_v = module_by_path[str(api_task.resolve())]
+
+        imports = graph.out_edges(main_v, "imports")
+        imported_ids = {edge.in_v.id for edge in imports}
+        assert web_v.id in imported_ids
+        assert api_v.id in imported_ids
+
+    def test_index_directory_resolves_notify_to_handler_calls(self, monkeypatch, tmp_path):
+        pytest.importorskip("ruamel.yaml")
+
+        from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        root = tmp_path / "src"
+        root.mkdir()
+        task_file = root / "roles" / "web" / "tasks" / "main.yml"
+        handler_file = root / "roles" / "web" / "handlers" / "main.yml"
+
+        task_file.parent.mkdir(parents=True)
+        handler_file.parent.mkdir(parents=True)
+        task_file.write_text(
+            "- name: Update config\n"
+            "  ansible.builtin.copy:\n"
+            "    src: config.ini\n"
+            "    dest: /etc/web/config.ini\n"
+            "  notify: Restart web\n"
+        )
+        handler_file.write_text(
+            "- name: Restart web\n"
+            "  ansible.builtin.service:\n"
+            "    name: web\n"
+            "    state: restarted\n"
+        )
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AnsibleAdapter())
+
+        graph = index_directory(root)
+        task_v = next(
+            vertex
+            for vertex in graph.vertices("function")
+            if vertex.properties.get("path") == str(task_file.resolve())
+            and vertex.properties.get("kind") == "task"
+        )
+        handler_v = next(
+            vertex
+            for vertex in graph.vertices("function")
+            if vertex.properties.get("path") == str(handler_file.resolve())
+            and vertex.properties.get("kind") == "handler"
+        )
+
+        calls = graph.out_edges(task_v, "calls")
+        assert any(edge.in_v.id == handler_v.id for edge in calls)

@@ -175,13 +175,27 @@ register for `.yml`/`.yaml` unconditionally.
   - FQCN include/import directives produce concrete module imports edges
   - repeated include/import of the same target yields one imports edge
 
+### Completed execution slice: Phase 3d (role imports + notify-to-handler calls)
+
+- Extended deferred cross-file resolution in `adapters/ansible.py` to cover the
+  remaining Ansible-specific relationships:
+  - play `roles:` entries and `include_role` tasks now resolve to role module
+    `imports` edges
+  - `notify:` targets now resolve to `calls` edges against handler vertices in
+    the same Ansible scope
+- Added regression coverage in `src/tests/test_ansible_adapter.py`:
+  - playbook `roles:` and `include_role` both resolve to role module imports
+  - notifying a handler inside a role produces a `calls` edge to that handler
+- Validation run:
+  - `pytest -q src/tests/test_ansible_adapter.py` → 22 passed
+
 ### Status
 
 - Phase 1 implementation: complete.
 - Phase 2 core (adapter + packaging + focused tests): complete.
 - Phase 2 hardening (regression and dependency-signal fixes): complete.
-- Phase 3 (cross-file edges): in progress (`import_playbook` and include/import task edges complete; role edges and notify->handler remain).
-- Phase 4 (README/docs + broader fixture matrix + optional-adapter absence tests): in progress (CI/dev dependency alignment and additional regression fixtures complete).
+- Phase 3 (cross-file edges): complete.
+- Phase 4 (README/docs + broader fixture matrix + optional-adapter absence tests): complete.
 
 ---
 
