@@ -40,10 +40,61 @@ register for `.yml`/`.yaml` unconditionally.
   - adapter matcher that only accepts missing paths still allows `reindex_paths`
     to evict deleted files from `indexed_files`
 
+### Completed execution slice: Phase 2 core (Ansible adapter + packaging + focused tests)
+
+- Added new optional `AnsibleAdapter` in `src/trailhead/services/indexing/adapters/ansible.py`
+  with Tier 0/1/2 detection:
+  - Tier 0 strong/weak path-shape heuristics
+  - Tier 1 first-100-lines lexical reject/accept rules
+  - Tier 2 structural YAML fallback using `ruamel.yaml`
+- Implemented core parsing for Ansible-shaped YAML files into existing graph labels:
+  - `module` vertices with `kind="playbook"|"role"`
+  - `function` vertices with `kind="play"|"task"|"handler"`
+  - `defines` edges for module→play and play/module→task/handler
+  - task fallback naming and `module_name` extraction for unnamed tasks
+- Wired adapter registration and packaging:
+  - Added `AnsibleAdapter` to optional adapter auto-registration in
+    `adapters/__init__.py`
+  - Added `ansible = ["ruamel.yaml>=0.18"]` extra and included it in
+    `all-languages` in `pyproject.toml`
+- Added `src/tests/test_ansible_adapter.py` covering:
+  - strong missing-path match behavior
+  - weak-path vs Tier 1 reject precedence
+  - positive playbook matching
+  - malformed YAML and non-UTF-8 negative cases
+  - parse output for play/task/handler and role task-file module kind
+- Validation run:
+  - `pytest -q src/tests/test_ansible_adapter.py` → 7 passed
+  - `pytest -q src/tests/test_indexing.py -k TestAdapterDispatch` → 6 passed
+
+### Completed execution slice: Phase 2 hardening (Tier-1 regression + dependency-signal fix)
+
+- Fixed matcher control flow in `adapters/ansible.py` so Tier 1 accept is final:
+  - changed `matches()` from "Tier 1 accept -> run Tier 2 parse" to
+    `if sniff is not None: return sniff`
+  - this restores the intended fast path and prevents valid playbooks from being
+    downgraded to False by unrelated Tier 2 failures
+- Fixed over-broad exception handling in `_tier2_structural_decision`:
+  - removed blanket `except ... Exception` that masked dependency failures
+  - now returns False for I/O/encoding issues and ruamel parse errors only
+  - non-ruamel exceptions (including missing dependency import paths) now surface
+    instead of being silently misclassified as "not Ansible"
+- Expanded `src/tests/test_ansible_adapter.py` with missing regression coverage:
+  - oversized (~12k-task) playbook accepted via Tier 1 without calling Tier 2
+  - Tier 2 reachability when first 100 lines are a long comment banner
+  - dependency-missing signal test: Tier 2 path raises `ImportError`
+  - end-to-end `index_directory` excludes docker-compose, GitHub Actions, and k8s YAML fixtures
+  - unavailable-adapter gating keeps `.yml`/`.yaml` out of `supported_suffixes()`
+- Validation run:
+  - `pytest -q src/tests/test_ansible_adapter.py` → 12 passed
+
 ### Status
 
 - Phase 1 implementation: complete.
-- Phase 2+ (Ansible adapter, cross-file edges, docs/packaging): not started.
+- Phase 2 core (adapter + packaging + focused tests): complete.
+- Phase 2 hardening (regression and dependency-signal fixes): complete.
+- Phase 3 (cross-file edges): not started.
+- Phase 4 (README/docs + broader fixture matrix + optional-adapter absence tests): not started.
 
 ---
 

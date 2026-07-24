@@ -36,6 +36,7 @@ from trailhead.services.indexing.adapters.ruby import RubyAdapter
 from trailhead.services.indexing.adapters.php import PHPAdapter
 from trailhead.services.indexing.adapters.bash import BashAdapter
 from trailhead.services.indexing.adapters.html import HTMLAdapter
+from trailhead.services.indexing.adapters.ansible import AnsibleAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ _OPTIONAL_ADAPTERS = [
     PHPAdapter,
     BashAdapter,
     HTMLAdapter,
+    AnsibleAdapter,
 ]
 
 for _cls in _OPTIONAL_ADAPTERS:
@@ -81,6 +83,7 @@ __all__ = [
     "PHPAdapter",
     "BashAdapter",
     "HTMLAdapter",
+    "AnsibleAdapter",
     "has_adapter",
     "get_adapter",
     "parse_file",
