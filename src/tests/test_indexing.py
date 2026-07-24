@@ -111,6 +111,190 @@ class TestPropertyGraph:
         assert len(graph.out_edges(a)) == 2
 
 
+class TestAdapterDispatch:
+    def test_exclusive_matcher_wins_regardless_of_registration_order(self, monkeypatch, tmp_path):
+        from trailhead.services.indexing.adapters.base import LanguageAdapter
+        from trailhead.services.indexing.adapters.registry import get_adapter
+        from trailhead.services.indexing.adapters.registry import register
+
+        class RejectingAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            @classmethod
+            def matches(cls, path):
+                return False
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        class AcceptingAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            @classmethod
+            def matches(cls, path):
+                return True
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        candidate = tmp_path / "demo.xlang"
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(RejectingAdapter())
+        register(AcceptingAdapter())
+        assert isinstance(get_adapter(candidate), AcceptingAdapter)
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(AcceptingAdapter())
+        register(RejectingAdapter())
+        assert isinstance(get_adapter(candidate), AcceptingAdapter)
+
+    def test_tie_prefers_first_registered_adapter(self, monkeypatch, tmp_path):
+        from trailhead.services.indexing.adapters.base import LanguageAdapter
+        from trailhead.services.indexing.adapters.registry import get_adapter
+        from trailhead.services.indexing.adapters.registry import register
+
+        class FirstAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            @classmethod
+            def matches(cls, path):
+                return True
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        class SecondAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            @classmethod
+            def matches(cls, path):
+                return True
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        candidate = tmp_path / "demo.xlang"
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(FirstAdapter())
+        register(SecondAdapter())
+        assert isinstance(get_adapter(candidate), FirstAdapter)
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(SecondAdapter())
+        register(FirstAdapter())
+        assert isinstance(get_adapter(candidate), SecondAdapter)
+
+    def test_has_adapter_false_when_every_candidate_declines(self, monkeypatch, tmp_path):
+        from trailhead.services.indexing.adapters.base import LanguageAdapter
+        from trailhead.services.indexing.adapters.registry import has_adapter
+        from trailhead.services.indexing.adapters.registry import register
+
+        class RejectingAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            @classmethod
+            def matches(cls, path):
+                return False
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(RejectingAdapter())
+        assert has_adapter(tmp_path / "demo.xlang") is False
+
+    def test_instance_method_matches_is_supported(self, monkeypatch, tmp_path):
+        from trailhead.services.indexing.adapters.base import LanguageAdapter
+        from trailhead.services.indexing.adapters.registry import has_adapter
+        from trailhead.services.indexing.adapters.registry import register
+
+        class InstanceMatchAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            def matches(self, path):
+                return True
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(InstanceMatchAdapter())
+        assert has_adapter(tmp_path / "demo.xlang") is True
+
+    def test_should_index_path_skips_ignored_file_without_matching(self, monkeypatch, tmp_path):
+        from trailhead.services.indexing.adapters.base import LanguageAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.discovery import load_ignore_spec
+        from trailhead.services.indexing.discovery import should_index_path
+
+        class ExplodingAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            @classmethod
+            def matches(cls, path):
+                raise AssertionError("matches() should not be called for ignored paths")
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        root = tmp_path / "src"
+        root.mkdir()
+        blocked = root / "blocked.xlang"
+        blocked.write_text("hello")
+        (root / ".gitignore").write_text("blocked.xlang\n")
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(ExplodingAdapter())
+        ignore_spec = load_ignore_spec(root)
+
+        assert (
+            should_index_path(
+                blocked,
+                root,
+                spec=ignore_spec,
+                suffixes=frozenset({".xlang"}),
+            )
+            is False
+        )
+
+    def test_unclaimed_path_never_reaches_parse_file(self, monkeypatch, tmp_path):
+        from trailhead.services.indexing.adapters.base import LanguageAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.walker import index_directory
+
+        class RejectingAdapter(LanguageAdapter):
+            extensions = frozenset({".xlang"})
+
+            @classmethod
+            def matches(cls, path):
+                return False
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        root = tmp_path / "src"
+        root.mkdir()
+        (root / "candidate.xlang").write_text("ignored")
+
+        called = False
+
+        def fail_if_called(path, graph):
+            nonlocal called
+            called = True
+            raise AssertionError("parse_file should not be called")
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        monkeypatch.setattr("trailhead.services.indexing.walker.parse_file", fail_if_called)
+        register(RejectingAdapter())
+
+        graph = index_directory(root)
+
+        assert called is False
+        assert graph.vertices() == []
+
+
 # ── Parser tests ──────────────────────────────────────────────────────────────
 
 class TestParsePythonFile:

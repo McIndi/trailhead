@@ -12,7 +12,7 @@ import struct
 from pathlib import Path
 
 from trailhead.services.embeddings import generate_embeddings
-from trailhead.services.indexing.adapters import parse_file, supported_suffixes
+from trailhead.services.indexing.adapters import has_adapter, parse_file
 from trailhead.services.indexing.discovery import discover_source_files
 from trailhead.services.indexing.graph import PropertyGraph
 from trailhead.services.indexing.graph import Vertex
@@ -331,7 +331,7 @@ def reindex_file(
         _delete_vertices_for_path(conn, str(resolved_path))
 
         embedding_candidates: list[tuple[str, str, str]] = []
-        if resolved_path.exists() and resolved_path.is_file() and resolved_path.suffix in supported_suffixes():
+        if resolved_path.exists() and resolved_path.is_file() and has_adapter(resolved_path):
             graph = PropertyGraph()
             parse_file(resolved_path, graph)
             embedding_candidates = _upsert_graph_slice(conn, graph)

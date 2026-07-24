@@ -11,6 +11,7 @@ from threading import Thread
 from watchfiles import Change
 from watchfiles import watch
 
+from trailhead.services.indexing.adapters import has_adapter
 from trailhead.services.indexing.adapters import supported_suffixes
 from trailhead.services.indexing.discovery import discover_source_files
 from trailhead.services.indexing.discovery import load_ignore_spec
@@ -200,4 +201,4 @@ class LiveIndexer:
 
 
 def _include_watch_change(change: Change, path: str) -> bool:
-    return Path(path).suffix in supported_suffixes()
+    return has_adapter(Path(path))

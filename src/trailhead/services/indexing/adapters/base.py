@@ -156,6 +156,17 @@ class LanguageAdapter(ABC):
         """Return True if the required tree-sitter language package is installed."""
         return True
 
+    @classmethod
+    def matches(cls, path: Path) -> bool:
+        """Return True when this adapter should handle *path*.
+
+        Called only after the file extension already matched. Adapters that own
+        an extension outright should keep the default behavior and return True.
+        Adapters sharing a generic extension can override this hook and inspect
+        path shape and/or file contents.
+        """
+        return True
+
     @abstractmethod
     def parse(self, path: Path, graph: PropertyGraph) -> Vertex:
         """Parse *path*, populate *graph*, and return the module vertex."""

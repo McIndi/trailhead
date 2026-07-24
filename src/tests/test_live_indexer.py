@@ -211,3 +211,50 @@ class TestLiveIndexer:
         service.reindex_paths({keep, ignored})
 
         assert seen_paths == [keep.resolve()]
+
+    def test_reindex_paths_keeps_deleted_file_eviction_when_matcher_requires_missing_path(self, tmp_path, monkeypatch):
+        from trailhead.services.indexing.adapters.base import LanguageAdapter
+        from trailhead.services.indexing.adapters.registry import register
+        from trailhead.services.indexing.live_indexer import LiveIndexer
+        from trailhead.services.indexing.sqlite_store import SCHEMA_SQL
+
+        class MissingOnlyAdapter(LanguageAdapter):
+            extensions = frozenset({".gone"})
+            seen_exists: list[bool] = []
+
+            def matches(self, path):
+                exists = path.exists()
+                self.seen_exists.append(exists)
+                return not exists
+
+            def parse(self, path, graph):
+                raise NotImplementedError
+
+        root = tmp_path / "src"
+        root.mkdir()
+        deleted = root / "stale.gone"
+        deleted.write_text("temporary")
+        deleted_resolved = deleted.resolve()
+        deleted.unlink()
+
+        db = tmp_path / "graph.db"
+        with sqlite3.connect(db) as conn:
+            conn.executescript(SCHEMA_SQL)
+            conn.execute(
+                "INSERT INTO indexed_files(path, mtime_ns) VALUES (?, ?)",
+                (str(deleted_resolved), 123),
+            )
+
+        monkeypatch.setattr("trailhead.services.indexing.adapters.registry._registry", {})
+        register(MissingOnlyAdapter())
+
+        service = LiveIndexer(root=root, db_path=db)
+        service.reindex_paths({deleted_resolved})
+
+        assert MissingOnlyAdapter.seen_exists == [False]
+        with sqlite3.connect(db) as conn:
+            remaining = conn.execute(
+                "SELECT COUNT(*) FROM indexed_files WHERE path = ?",
+                (str(deleted_resolved),),
+            ).fetchone()[0]
+        assert remaining == 0

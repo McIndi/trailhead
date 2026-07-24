@@ -17,6 +17,7 @@ import logging
 
 from trailhead.services.indexing.adapters.base import LanguageAdapter
 from trailhead.services.indexing.adapters.registry import (
+    has_adapter,
     get_adapter,
     parse_file,
     register,
@@ -80,6 +81,7 @@ __all__ = [
     "PHPAdapter",
     "BashAdapter",
     "HTMLAdapter",
+    "has_adapter",
     "get_adapter",
     "parse_file",
     "register",

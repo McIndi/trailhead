@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pathspec import PathSpec
 
+from trailhead.services.indexing.adapters import has_adapter
 from trailhead.services.indexing.adapters import supported_suffixes
 
 logger = logging.getLogger(__name__)
@@ -61,7 +62,9 @@ def should_index_path(
     suffixes = suffixes or supported_suffixes()
     if path.suffix not in suffixes:
         return False
-    return not is_ignored_path(path, root, spec=spec)
+    if is_ignored_path(path, root, spec=spec):
+        return False
+    return has_adapter(path)
 
 
 def _relative_match_path(path: Path, root: Path) -> str | None:

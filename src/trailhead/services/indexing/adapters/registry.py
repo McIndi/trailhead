@@ -9,13 +9,13 @@ from trailhead.services.indexing.adapters.base import LanguageAdapter
 
 logger = logging.getLogger(__name__)
 
-_registry: dict[str, LanguageAdapter] = {}
+_registry: dict[str, list[LanguageAdapter]] = {}
 
 
 def register(adapter: LanguageAdapter) -> None:
     """Register *adapter* for all its declared extensions."""
     for ext in adapter.extensions:
-        _registry[ext] = adapter
+        _registry.setdefault(ext, []).append(adapter)
     logger.debug(
         "Registered %s for extensions: %s",
         type(adapter).__name__,
@@ -25,7 +25,16 @@ def register(adapter: LanguageAdapter) -> None:
 
 def get_adapter(path: Path) -> LanguageAdapter | None:
     """Return the adapter for *path*, or None if the extension is not registered."""
-    return _registry.get(path.suffix)
+    candidates = _registry.get(path.suffix, [])
+    for adapter in candidates:
+        if adapter.matches(path):
+            return adapter
+    return None
+
+
+def has_adapter(path: Path) -> bool:
+    """Return True if some registered adapter will parse *path*."""
+    return get_adapter(path) is not None
 
 
 def supported_suffixes() -> frozenset[str]:
