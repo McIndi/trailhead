@@ -18,7 +18,6 @@ Command-line code indexing and semantic search tool. It parses source files into
 
 ```bash
 pip install trailhead
-pip install "trailhead[ansible]"
 ```
 
 ### Language support
@@ -40,6 +39,7 @@ pip install "trailhead[ruby]"
 pip install "trailhead[php]"
 pip install "trailhead[bash]"
 pip install "trailhead[html]"
+pip install "trailhead[ansible]"
 ```
 
 Or install everything at once:
@@ -76,6 +76,8 @@ pip install -e ".[dev]"
 | `bash` | Bash / Shell | `.sh` `.bash` |
 | `html` | HTML | `.html` `.htm` |
 | `ansible` | Ansible-shaped YAML | `.yml` `.yaml` |
+
+Ansible only claims YAML files whose shape looks like Ansible: strong role paths under `roles/<name>/{tasks,handlers,defaults,vars,meta}/`, weak path hints under `group_vars/`, `host_vars/`, `tasks/`, or `handlers/`, then Tier 1 / Tier 2 sniffing for playbook or task markers. If a playbook is skipped, moving it under `roles/` or `tasks/` usually makes the path-shape check succeed immediately.
 
 ## Quick start
 
@@ -439,12 +441,12 @@ class KotlinAdapter(LanguageAdapter):
         # ... walk tree and add vertices/edges ...
         return module_v
 
-      @classmethod
-      def matches(cls, path: Path) -> bool:
+    @classmethod
+    def matches(cls, path: Path) -> bool:
         # Optional: decline files whose extension is shared with other formats.
         return True
 
-      def finalize(self, graph: PropertyGraph) -> None:
+    def finalize(self, graph: PropertyGraph) -> None:
         # Optional: resolve cross-file edges after all files have been parsed.
         return None
 
@@ -455,7 +457,7 @@ register(KotlinAdapter())
 # 3. Done — th index, serve, and query all pick it up automatically.
 ```
 
-    If your adapter shares an extension with other formats, override `matches()` to decide whether a given file really belongs to you. If you need cross-file relationships, override `finalize()` and resolve them after the full directory walk.
+If your adapter shares an extension with other formats, override `matches()` to decide whether a given file really belongs to you. If you need cross-file relationships, override `finalize()` and resolve them after the full directory walk.
 
 What each adapter should produce:
 
