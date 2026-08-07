@@ -16,6 +16,8 @@ from typing import Any
 
 @dataclass
 class Vertex:
+    """A graph vertex: a label plus arbitrary key/value properties."""
+
     id: str
     label: str
     properties: dict[str, Any] = field(default_factory=dict)
@@ -27,6 +29,8 @@ class Vertex:
 
 @dataclass
 class Edge:
+    """A directed, labeled edge between two vertices, with optional properties."""
+
     id: str
     label: str
     out_v: Vertex

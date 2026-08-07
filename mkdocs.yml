@@ -1,0 +1,38 @@
+site_name: trailhead
+site_description: Documentation for the trailhead code-indexing and semantic-search tool
+site_url: https://www.mcindi.com/trailhead/
+repo_url: https://github.com/McIndi/trailhead
+
+theme:
+  name: mkdocs
+
+plugins:
+  - search
+  - mermaid2
+  - gen-files:
+      scripts:
+        - tools/docs/generate_rest_api_reference.py
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_options:
+              warn_missing_types: false
+
+markdown_extensions:
+  - admonition
+
+nav:
+  - Overview: index.md
+  - Guide:
+      - Installation: guide/installation.md
+      - Quick Start: guide/quick-start.md
+      - CLI: guide/cli.md
+      - HTTP API: guide/http-api.md
+      - Extending: guide/extending.md
+  - Reference:
+      - Overview: reference/index.md
+      - REST API: reference/rest-api.md
+      - OpenAPI Schema: reference/openapi.json
+      - Python API: reference/python-api.md

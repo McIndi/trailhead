@@ -10,6 +10,10 @@ Command-line code indexing and semantic search tool. It parses source files into
 - Background file watcher incrementally re-indexes on change
 - Interactive browser UI for querying and visualizing the code graph
 
+## Documentation
+
+Read the full documentation at **https://www.mcindi.com/trailhead/**.
+
 ## Requirements
 
 - Python 3.10+
