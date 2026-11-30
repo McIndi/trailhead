@@ -6,6 +6,10 @@ on:
     tags:
       - "v*"
 
+# Read-only by default. The publish jobs set their own id-token grant.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Run tests
