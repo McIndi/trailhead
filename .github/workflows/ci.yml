@@ -13,9 +13,9 @@ permissions:
 
 jobs:
   ci:
-    # Pilot: pinned to the McIndi/.github PR branch. Change to @v1 once
-    # that PR merges and the v1 tag exists.
-    uses: McIndi/.github/.github/workflows/python-ci.yml@org-defaults
+    # Pilot: pinned to a commit on the McIndi/.github PR branch. After that
+    # PR merges, pin the v1.0.0 release SHA instead.
+    uses: McIndi/.github/.github/workflows/python-ci.yml@fd2d76093d21e788ed07cd719904793d5601ebf1 # org-defaults
     with:
       # Oldest and newest Python that pyproject.toml supports, plus one between.
       python-versions: '["3.10", "3.12", "3.14"]'
