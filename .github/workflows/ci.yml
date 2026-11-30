@@ -1,0 +1,21 @@
+# Tests on every PR and push to main. It calls the shared python-ci
+# workflow in McIndi/.github.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    # Pilot: pinned to the McIndi/.github PR branch. Change to @v1 once
+    # that PR merges and the v1 tag exists.
+    uses: McIndi/.github/.github/workflows/python-ci.yml@org-defaults
+    with:
+      # Oldest and newest Python that pyproject.toml supports, plus one between.
+      python-versions: '["3.10", "3.12", "3.14"]'
