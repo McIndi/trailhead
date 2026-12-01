@@ -1,0 +1,19 @@
+# Tests on every PR and push to main. It calls the shared python-ci
+# workflow in McIndi/.github.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: McIndi/.github/.github/workflows/python-ci.yml@cbce0454e3265af6a229018eaddf830363bdbd43 # v1.0.0
+    with:
+      # Oldest and newest Python that pyproject.toml supports, plus two between.
+      python-versions: '["3.10", "3.12", "3.14", "3.15"]'
