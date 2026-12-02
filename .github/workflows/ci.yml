@@ -17,3 +17,5 @@ jobs:
     with:
       # Oldest and newest Python that pyproject.toml supports, plus two between.
       python-versions: '["3.10", "3.12", "3.14", "3.15"]'
+      # Every language, so that each language adapter is tested.
+      install: python -m pip install --upgrade pip && python -m pip install -e ".[dev,all-languages]"

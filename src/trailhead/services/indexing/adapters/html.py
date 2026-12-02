@@ -89,6 +89,16 @@ def _visit(node, graph: PropertyGraph, module_v: Vertex, src: bytes, scope_v: Ve
             attrs = _attributes(start, src)
             tag = _tag_name(start, src)
 
+            # Resource dependency → external vertex
+            if tag == "script":
+                src_attr = attrs.get("src")
+                if src_attr:
+                    _add_external(src_attr, module_v, graph)
+            elif tag == "link":
+                href = attrs.get("href")
+                if href:
+                    _add_external(href, module_v, graph)
+
             # Named element → function vertex
             elem_id = attrs.get("id")
             if elem_id:
@@ -104,16 +114,6 @@ def _visit(node, graph: PropertyGraph, module_v: Vertex, src: bytes, scope_v: Ve
                 for child in node.children:
                     _visit(child, graph, module_v, src, scope_v=func_v)
                 return
-
-            # Resource dependency → external vertex
-            if tag == "script":
-                src_attr = attrs.get("src")
-                if src_attr:
-                    _add_external(src_attr, module_v, graph)
-            elif tag == "link":
-                href = attrs.get("href")
-                if href:
-                    _add_external(href, module_v, graph)
 
         # Recurse into element children
         for child in node.children:
@@ -153,6 +153,14 @@ def _attributes(start_tag_node, src: bytes) -> dict[str, str]:
                     name = _node_text(sub, src).lower()
                 elif sub.type == "attribute_value":
                     value = _node_text(sub, src).strip("\"' \t")
+                elif sub.type == "quoted_attribute_value":
+                    # tree-sitter-html nests the value of a quoted
+                    # attribute (id="x") in an attribute_value inside the
+                    # quotes; an empty value ("") has none.
+                    value = "".join(
+                        _node_text(part, src) for part in sub.children
+                        if part.type == "attribute_value"
+                    )
             if name is not None:
                 attrs[name] = value or ""
     return attrs
