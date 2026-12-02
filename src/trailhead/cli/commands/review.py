@@ -32,7 +32,7 @@ def configure_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--sqlite-db", default=None,
                         help=f"Path to the SQLite database file (default: <repository>/{_DEFAULT_DB_SUBPATH}).")
     parser.add_argument("--depth", type=int, default=None,
-                        help="Follow callers at most this many steps (default: all).")
+                        help="List callers at most this many steps away (default: all). Tests are found at any depth.")
     parser.add_argument("--output", choices=["table", "json", "markdown"], default="table",
                         help="Output format (default: table).")
     parser.add_argument("--tests-only", action="store_true",
@@ -101,8 +101,8 @@ def run_review(args: argparse.Namespace) -> int:
         "measured": f.impact.measured,
         "direct_callers": len(f.impact.direct_callers),
         "all_callers": len(f.impact.callers),
-        "tests": len(f.impact.tests),
-        "test_files": [_rel(p, root) for p in f.impact.test_files],
+        "tests": len(f.tests),
+        "test_files": [_rel(p, root) for p in f.test_files],
         "is_test": f.is_test,
         "untested": f.untested,
         "removed": f.removed,

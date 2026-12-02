@@ -191,10 +191,21 @@ class ChangedFunction:
     impact: Impact
     changed_lines: int
     removed: bool = False
+    # The impact at full depth when `impact` follows callers only so far:
+    # a test reaches the function however many steps away it is.
+    reach: Impact | None = None
 
     @property
     def is_test(self) -> bool:
         return is_test_path(self.impact.path)
+
+    @property
+    def tests(self) -> list:
+        return (self.reach or self.impact).tests
+
+    @property
+    def test_files(self) -> list[str]:
+        return (self.reach or self.impact).test_files
 
     @property
     def untested(self) -> bool:
@@ -203,7 +214,7 @@ class ChangedFunction:
             return False
         if self.impact.measured and self.impact.coverage_pct is not None:
             return self.impact.coverage_pct == 0
-        return not self.impact.tests
+        return not self.tests
 
 
 @dataclass
@@ -219,7 +230,7 @@ class Review:
     def test_files(self) -> list[str]:
         """Test files to run: those reaching a changed function, plus
         changed test files."""
-        files = {p for f in self.functions for p in f.impact.test_files}
+        files = {p for f in self.functions for p in f.test_files}
         files.update(p for p in self.changed_files if is_test_path(p))
         # Only files a test runner can be given: they exist (pytest fails on
         # a missing path) and are test modules, not fixtures or data under a
@@ -302,11 +313,16 @@ def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None
             if overlap:
                 gone[vertex_id] = overlap
 
-    impacts = {i.vertex_id: i for i in impact_of(db_path, list(hits) + list(gone),
-                                                 max_depth=max_depth)}
+    wanted = list(hits) + list(gone)
+    impacts = {i.vertex_id: i for i in impact_of(db_path, wanted, max_depth=max_depth)}
+    # --depth shortens the list of callers, not the search for tests
+    reach = ({} if max_depth is None else
+             {i.vertex_id: i for i in impact_of(db_path, wanted, max_depth=None)})
     result.functions = sorted(
-        [ChangedFunction(impacts[v], n) for v, n in hits.items() if v in impacts]
-        + [ChangedFunction(impacts[v], n, removed=True) for v, n in gone.items() if v in impacts],
+        [ChangedFunction(impacts[v], n, reach=reach.get(v))
+         for v, n in hits.items() if v in impacts]
+        + [ChangedFunction(impacts[v], n, removed=True, reach=reach.get(v))
+           for v, n in gone.items() if v in impacts],
         key=lambda f: (f.is_test, not f.untested, -(f.impact.complexity or 0), f.impact.path,
                        f.impact.line or 0))
     return result
