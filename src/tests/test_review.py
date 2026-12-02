@@ -109,6 +109,26 @@ def test_review_maps_changes_to_functions_with_callers_and_tests(repo):
     assert result.stale_files == []
 
 
+def test_depth_shortens_the_callers_but_not_the_search_for_tests(repo, capsys, monkeypatch):
+    # test_handler is two steps from target: handler, then the test
+    core = repo / "pkg" / "core.py"
+    core.write_text(core.read_text().replace("return 2", "return 22"))
+    db = _index(repo)
+
+    result = review(db, repo, "main", max_depth=1)
+    target = next(f for f in result.functions if f.impact.name == "target")
+    assert [c.name for c in target.impact.callers] == ["handler"]
+    assert [t.name for t in target.tests] == ["test_handler"]
+    assert target.untested is False
+    assert [Path(p).name for p in result.test_files] == ["test_api.py"]
+
+    monkeypatch.chdir(repo)
+    assert main(["review", "--depth", "1", "--output", "json"]) in (0, None)
+    row = next(r for r in json.loads(capsys.readouterr().out)["functions"]
+               if r["name"] == "target")
+    assert (row["all_callers"], row["tests"], row["untested"]) == (1, 1, False)
+
+
 def test_review_warns_about_stale_index_and_bad_refs(repo):
     db = _index(repo)
     core = repo / "pkg" / "core.py"
