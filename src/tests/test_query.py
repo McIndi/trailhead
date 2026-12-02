@@ -190,6 +190,45 @@ class TestFindSimilarVertices:
         assert rows[0]["docstring"] == "alpha docs"
         assert "def alpha()" in rows[0]["source"]
 
+    def test_filters_apply_before_the_k_nearest_are_chosen(self, tmp_path, monkeypatch):
+        """The nearest rows are an external and a class; a function search
+        with k=2 must still return the two nearest *functions*."""
+        from trailhead.services.indexing.query import find_similar_vertices
+
+        db = tmp_path / "query.db"
+        rows = [
+            # id, label, embedding (distance to the query grows down the list)
+            ("e1", "external", (1.0, 0.0, 0.0)),
+            ("c1", "class", (0.99, 0.1, 0.0)),
+            ("f1", "function", (0.9, 0.3, 0.0)),
+            ("f2", "function", (0.7, 0.7, 0.0)),
+            ("f3", "function", (0.0, 1.0, 0.0)),
+        ]
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE vertices (id TEXT PRIMARY KEY, label TEXT NOT NULL, properties_json TEXT NOT NULL)")
+            conn.execute(
+                "CREATE TABLE vertex_embeddings (vertex_id TEXT PRIMARY KEY, model_name TEXT NOT NULL, "
+                "source_text TEXT NOT NULL, dimension INTEGER NOT NULL, embedding BLOB NOT NULL)"
+            )
+            for vid, label, vec in rows:
+                conn.execute("INSERT INTO vertices VALUES (?, ?, ?)", (vid, label, f'{{"name": "{vid}"}}'))
+                conn.execute(
+                    "INSERT INTO vertex_embeddings VALUES (?, 'm', ?, 3, ?)",
+                    (vid, vid, struct.pack("<3f", *vec)),
+                )
+
+        monkeypatch.setattr(
+            "trailhead.services.indexing.query.generate_embedding",
+            lambda text, model_name, cache_folder=None: [1.0, 0.0, 0.0],
+        )
+
+        found = find_similar_vertices(db, "q", model_name="m", k=2, label="function")
+        assert [r["name"] for r in found] == ["f1", "f2"]
+
+        # Without a label, externals are still left out but k rows come back.
+        found = find_similar_vertices(db, "q", model_name="m", k=3)
+        assert [r["name"] for r in found] == ["c1", "f1", "f2"]
+
 
 class TestQueryCommand:
     def test_query_sql_command_prints_json(self, tmp_path, capsys):

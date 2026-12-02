@@ -78,25 +78,46 @@ def find_similar_vertices(
             clauses.append("v.label != 'external'")
         where_clause = ("WHERE " + " AND ".join(clauses)) if clauses else ""
 
-        sql = f"""
-        SELECT
+        # Filter while scanning, then keep the k nearest.  Scanning with
+        # vector_full_scan(..., k) and filtering afterwards (the old way)
+        # returned fewer than k rows whenever some of the k nearest were
+        # filtered out, e.g. by --label or because they were externals.
+        columns = """
           v.id AS vertex_id,
           v.label,
-                    json_extract(v.properties_json, '$.name') AS name,
-                    json_extract(v.properties_json, '$.path') AS path,
-                    json_extract(v.properties_json, '$.line') AS line,
+          json_extract(v.properties_json, '$.name') AS name,
+          json_extract(v.properties_json, '$.path') AS path,
+          json_extract(v.properties_json, '$.line') AS line,
           json_extract(v.properties_json, '$.docstring') AS docstring,
           json_extract(v.properties_json, '$.source') AS source,
           ve.model_name,
           nn.distance
-        FROM vector_full_scan('vertex_embeddings', 'embedding', ?, {k}) AS nn
+        """
+        sql = f"""
+        SELECT {columns}
+        FROM vector_full_scan_stream('vertex_embeddings', 'embedding', ?) AS nn
         JOIN vertex_embeddings ve ON ve.rowid = nn.rowid
         JOIN vertices v ON v.id = ve.vertex_id
         {where_clause}
         ORDER BY nn.distance
-        LIMIT {k}
+        LIMIT ?
         """
-        return [dict(row) for row in conn.execute(sql, tuple(params)).fetchall()]
+        try:
+            cursor = conn.execute(sql, (*params, k))
+        except sqlite3.OperationalError as exc:
+            if "vector_full_scan_stream" not in str(exc):
+                raise
+            # An older sqlite-vector without the streaming scan: rank every
+            # row, so filtering can't leave fewer than k.
+            total = conn.execute("SELECT COUNT(*) FROM vertex_embeddings").fetchone()[0]
+            cursor = conn.execute(
+                sql.replace(
+                    "vector_full_scan_stream('vertex_embeddings', 'embedding', ?)",
+                    "vector_full_scan('vertex_embeddings', 'embedding', ?, ?)",
+                ),
+                (params[0], max(int(total), 1), *params[1:], k),
+            )
+        return [dict(row) for row in cursor.fetchall()]
 
 def _get_embedding_dimension(conn: sqlite3.Connection) -> int | None:
     row = conn.execute("SELECT dimension FROM vertex_embeddings LIMIT 1").fetchone()
