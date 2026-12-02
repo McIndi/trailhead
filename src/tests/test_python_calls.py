@@ -338,3 +338,59 @@ def test_functions_and_classes_record_their_end_line(project):
     ends = {v.properties["name"]: v.properties["end_line"]
             for v in graph.vertices() if v.label in ("class", "function")}
     assert ends == {"A": 3, "f": 3, "g": 7}
+
+
+def test_function_local_imports_stay_in_their_function(project):
+    graph = project({
+        "pkg/__init__.py": "",
+        "pkg/acts.py": """
+            def alpha():
+                pass
+
+            def beta():
+                pass
+        """,
+        "pkg/use.py": """
+            def first():
+                from pkg.acts import alpha as action
+                action()
+
+            def second():
+                from pkg.acts import beta as action
+                action()
+
+            def third():
+                action()
+        """,
+    })
+    pairs = _pairs(graph)
+    assert ("first", "acts.py:alpha") in pairs
+    assert ("second", "acts.py:beta") in pairs
+    assert ("first", "acts.py:beta") not in pairs
+    assert ("second", "acts.py:alpha") not in pairs
+    assert not any(caller == "third" for caller, _ in pairs)
+
+
+def test_comprehension_and_lambda_names_stay_in_their_own_scope(project):
+    graph = project({
+        "mod.py": """
+            def helper():
+                pass
+
+            def get():
+                pass
+
+            def use(items):
+                names = [helper for helper in items]
+                helper()
+                pick = lambda get: get()
+                return names, pick
+
+            def shadowed(items):
+                return [helper() for helper in items]
+        """,
+    })
+    pairs = _pairs(graph)
+    assert ("use", "mod.py:helper") in pairs
+    assert ("use", "mod.py:get") not in pairs
+    assert ("shadowed", "mod.py:helper") not in pairs

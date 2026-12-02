@@ -222,7 +222,7 @@ def _local_names(func_node, source: bytes) -> set[str]:
             left = node.child_by_field_name("left")
             if left is not None:
                 targets(left)
-        elif t in ("for_statement", "for_in_clause"):
+        elif t == "for_statement":  # comprehension targets have their own scope
             left = node.child_by_field_name("left")
             if left is not None:
                 targets(left)
@@ -239,13 +239,21 @@ def _local_names(func_node, source: bytes) -> set[str]:
     return names
 
 
-class _Scope:
-    __slots__ = ("kind", "vertex", "defs", "locals")
+_COMPREHENSIONS = ("list_comprehension", "set_comprehension",
+                   "dictionary_comprehension", "generator_expression")
 
-    def __init__(self, kind: str, vertex: Vertex | None, defs: dict, local_names: set[str]):
+
+class _Scope:
+    """A lexical scope: what it defines, imports and otherwise binds."""
+
+    __slots__ = ("kind", "vertex", "defs", "imports", "locals")
+
+    def __init__(self, kind: str, vertex: Vertex | None, defs: dict,
+                 local_names: set[str], imports: dict | None = None):
         self.kind = kind
         self.vertex = vertex
         self.defs = defs
+        self.imports = imports or {}
         self.locals = local_names
 
 
@@ -264,8 +272,10 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
         elif v.label == "class":
             classes_by_line[v.properties["line"]] = v
 
-    bindings: dict[str, tuple] = {}
+    bindings: dict[str, tuple] = {}  # module-level imports
     stars: list[str] = []
+    # Imports inside a function bind names local to that function only.
+    function_imports: dict[str, dict[str, tuple]] = {}
     seen: set[tuple[str, str]] = set()
 
     def defs_in(body) -> dict[str, Vertex]:
@@ -298,16 +308,24 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
     def pend(caller: Vertex, item: tuple) -> None:
         caller.properties.setdefault("_pending_calls", []).append(item)
 
-    def lookup(name: str, scopes: list[_Scope]) -> Vertex | None | bool:
-        """Resolve *name* in the file; False means "a local variable"."""
+    def lookup(name: str, scopes: list[_Scope]) -> tuple:
+        """Resolve *name* through the enclosing scopes.
+
+        Returns ``("def", vertex)`` for a definition in the file,
+        ``("import", binding)`` for a function-local import, ``("local",)``
+        for any other local name, or ``("unknown",)`` (module-level imports
+        and builtins are settled in finalize).
+        """
         for scope in reversed(scopes):
             if scope.kind == "class":
                 continue  # class bodies are not visible from their methods
             if name in scope.defs:
-                return scope.defs[name]
+                return ("def", scope.defs[name])
+            if name in scope.imports:
+                return ("import", scope.imports[name])
             if name in scope.locals:
-                return False
-        return None
+                return ("local",)
+        return ("unknown",)
 
     def enclosing_class(scopes: list[_Scope]) -> Vertex | None:
         for scope in reversed(scopes):
@@ -334,15 +352,17 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
             return
         if fn.type == "identifier":
             name = _text(fn, source)
-            target = lookup(name, scopes)
-            if target is False:
+            found = lookup(name, scopes)
+            if found[0] == "local":
                 return  # calling a local variable or parameter
-            if target is None:
-                pend(caller, ("name", name))
-            elif target.label == "class":
-                via_class(caller, target, "__init__")
+            if found[0] == "import":
+                pend(caller, ("name", name, found[1]))
+            elif found[0] == "unknown":
+                pend(caller, ("name", name, None))
+            elif found[1].label == "class":
+                via_class(caller, found[1], "__init__")
             else:
-                add_edge(caller, target)
+                add_edge(caller, found[1])
             return
         if fn.type != "attribute":
             return
@@ -372,13 +392,15 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
             if class_v is not None:
                 via_class(caller, class_v, attr)
                 return
-        target = lookup(root, scopes)
-        if target is False:
+        found = lookup(root, scopes)
+        if found[0] == "local":
             pend(caller, ("attr", attr))  # method on a local variable
-        elif target is None:
-            pend(caller, ("dotted", chain + [attr]))
-        elif target.label == "class" and len(chain) == 1:
-            via_class(caller, target, attr)
+        elif found[0] == "import":
+            pend(caller, ("dotted", chain + [attr], found[1]))
+        elif found[0] == "unknown":
+            pend(caller, ("dotted", chain + [attr], None))
+        elif found[1].label == "class" and len(chain) == 1:
+            via_class(caller, found[1], attr)
         else:
             pend(caller, ("attr", attr))
 
@@ -395,8 +417,39 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
                     walk(child, scopes)
             if func_v is None or body is None:
                 return
-            scope = _Scope("function", func_v, defs_in(body), _local_names(node, source))
+            scope = _Scope("function", func_v, defs_in(body), _local_names(node, source),
+                           function_imports.get(func_v.id))
             for child in body.children:
+                walk(child, scopes + [scope])
+            return
+        if t == "lambda":
+            params = node.child_by_field_name("parameters")
+            names = set()
+            if params is not None:
+                for child in params.children:
+                    ident = child if child.type == "identifier" else next(
+                        (c for c in child.children if c.type == "identifier"), None)
+                    if ident is not None:
+                        names.add(_text(ident, source))
+            scope = _Scope("lambda", None, {}, names)
+            for child in node.children:
+                if child is not params:
+                    walk(child, scopes + [scope])
+            return
+        if t in _COMPREHENSIONS:
+            names = set()
+            for clause in node.children:
+                if clause.type == "for_in_clause":
+                    left = clause.child_by_field_name("left")
+                    stack = [left] if left is not None else []
+                    while stack:
+                        n = stack.pop()
+                        if n.type == "identifier":
+                            names.add(_text(n, source))
+                        else:
+                            stack.extend(n.children)
+            scope = _Scope("comprehension", None, {}, names)
+            for child in node.children:
                 walk(child, scopes + [scope])
             return
         if t == "class_definition":
@@ -416,13 +469,20 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
         for child in node.children:
             walk(child, scopes)
 
-    # Imports anywhere in the file (including inside functions) and every
-    # class's methods and bases are recorded before any call is classified,
-    # so the order of definitions in the file doesn't matter.
-    def prepass(node) -> None:
+    # Imports (module-level ones, and each function's own) and every class's
+    # methods and bases are recorded before any call is classified, so the
+    # order of definitions in the file doesn't matter.
+    def prepass(node, target: dict) -> None:
         if node.type in ("import_statement", "import_from_statement"):
-            _record_import(node, source, package, bindings, stars)
+            _record_import(node, source, package, target, stars)
             return
+        if node.type in _FUNC_TYPES:
+            func_v = funcs_by_line.get(node.start_point[0] + 1)
+            if func_v is not None:
+                local = function_imports.setdefault(func_v.id, {})
+                for child in node.children:
+                    prepass(child, local)
+                return
         if node.type == "class_definition":
             class_v = classes_by_line.get(node.start_point[0] + 1)
             if class_v is not None:
@@ -438,9 +498,9 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
                     if v.label == "function"
                 }
         for child in node.children:
-            prepass(child)
+            prepass(child, target)
 
-    prepass(tree_root)
+    prepass(tree_root, bindings)
     module_scope = _Scope("module", module_v, defs_in(tree_root), set())
     for child in tree_root.children:
         walk(child, [module_scope])
@@ -507,6 +567,17 @@ def resolve_pending_calls(graph: PropertyGraph) -> None:
             return None
         return resolve(module, rest[i:], depth + 1)
 
+    def via_binding(module: Vertex, binding: tuple, rest: list[str], depth: int):
+        if binding[0] == "module":
+            return from_module_path(binding[1], rest, depth)
+        _, source_module, imported = binding
+        if module_named(f"{source_module}.{imported}") is not None:
+            return from_module_path(f"{source_module}.{imported}", rest, depth)
+        target = module_named(source_module)
+        if target is None or target is module:
+            return None
+        return resolve(target, [imported] + rest, depth + 1)
+
     def resolve(module: Vertex, chain: list[str], depth: int = 0):
         """Return ``(symbol vertex, unresolved attribute chain)`` or None."""
         if depth > _MAX_DEPTH or not chain:
@@ -518,15 +589,7 @@ def resolve_pending_calls(graph: PropertyGraph) -> None:
         info = module.properties["_py_module"]
         binding = info["bindings"].get(name)
         if binding is not None:
-            if binding[0] == "module":
-                return from_module_path(binding[1], rest, depth)
-            _, source_module, imported = binding
-            if module_named(f"{source_module}.{imported}") is not None:
-                return from_module_path(f"{source_module}.{imported}", rest, depth)
-            target = module_named(source_module)
-            if target is None or target is module:
-                return None
-            return resolve(target, [imported] + rest, depth + 1)
+            return via_binding(module, binding, rest, depth)
         for star in info["stars"]:
             target = module_named(star)
             if target is not None and target is not module:
@@ -610,11 +673,17 @@ def resolve_pending_calls(graph: PropertyGraph) -> None:
             callee = None
             resolution = EXACT
             if kind == "name":
-                callee = callable_of(resolve(module, [item[1]]))
+                local_binding = item[2]
+                callee = callable_of(
+                    via_binding(module, local_binding, [], 0) if local_binding
+                    else resolve(module, [item[1]]))
             elif kind == "dotted":
-                chain = item[1]
-                callee = callable_of(resolve(module, chain))
-                known_root = chain[0] in info["bindings"] \
+                chain, local_binding = item[1], item[2]
+                callee = callable_of(
+                    via_binding(module, local_binding, chain[1:], 0) if local_binding
+                    else resolve(module, chain))
+                known_root = local_binding is not None \
+                    or chain[0] in info["bindings"] \
                     or chain[0] in symbols.get(module.id, {})
                 if callee is None and not known_root:
                     callee, resolution = infer(chain[-1], from_test), INFERRED

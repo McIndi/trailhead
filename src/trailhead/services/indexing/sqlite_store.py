@@ -83,13 +83,18 @@ CREATE TABLE IF NOT EXISTS coverage_files (
   path TEXT PRIMARY KEY
 ) WITHOUT ROWID;
 
--- Coverage of each function and class over its body: the lines after the
--- one it starts on, through its last line (the def/class line itself runs
--- when the module is imported, so it would make every function look
--- partly covered).  Nested definitions count toward their enclosing one.
--- measured = 0 means the file is not in the coverage report at all;
--- coverage_pct is NULL when the body has no measurable lines.
-CREATE VIEW IF NOT EXISTS function_coverage AS
+-- Coverage of each function and class from body_line through end_line.
+-- Adapters set body_line where the first line must not count: in Python
+-- the def/class line runs when the module is imported, so it would make
+-- every function look partly covered.  Without body_line (other
+-- languages) the range starts at the first line, which may be the only
+-- executable one (``const f = x => x + 1``).  Nested definitions count
+-- toward their enclosing one.  measured = 0 means the file is not in the
+-- coverage report at all; coverage_pct is NULL when the range has no
+-- measurable lines.  Recreated on every schema run so it always matches
+-- this code.
+DROP VIEW IF EXISTS function_coverage;
+CREATE VIEW function_coverage AS
 SELECT
   r.vertex_id, r.label, r.name, r.path, r.line, r.end_line, r.complexity,
   r.measured, r.statements, r.covered,
@@ -100,12 +105,13 @@ FROM (
     f.*,
     EXISTS (SELECT 1 FROM coverage_files c WHERE c.path = f.path) AS measured,
     (SELECT COUNT(*) FROM line_coverage c
-      WHERE c.path = f.path AND c.line BETWEEN f.line + 1 AND f.end_line) AS statements,
+      WHERE c.path = f.path AND c.line BETWEEN f.body_line AND f.end_line) AS statements,
     (SELECT COUNT(*) FROM line_coverage c
-      WHERE c.path = f.path AND c.line BETWEEN f.line + 1 AND f.end_line AND c.hits > 0) AS covered
+      WHERE c.path = f.path AND c.line BETWEEN f.body_line AND f.end_line AND c.hits > 0) AS covered
   FROM (
     SELECT
       v.id AS vertex_id, v.label, v.name, v.path, v.line, v.complexity,
+      COALESCE(json_extract(v.properties_json, '$.body_line'), v.line) AS body_line,
       COALESCE(
         json_extract(v.properties_json, '$.end_line'),
         v.line + LENGTH(COALESCE(json_extract(v.properties_json, '$.source'), ''))

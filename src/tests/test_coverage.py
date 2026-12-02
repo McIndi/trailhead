@@ -178,3 +178,42 @@ def test_old_databases_gain_the_coverage_table(tmp_path, indexed):
     root = indexed[0]
     import_coverage(db, _coverage_json(root))
     assert "never" in _function_rows(db)
+
+
+def test_functions_without_body_line_count_their_first_line(tmp_path):
+    """Other adapters don't set body_line: a one-line function such as
+    ``const f = x => x + 1`` is measured on its only line."""
+    from trailhead.services.indexing.graph import PropertyGraph
+
+    root = tmp_path / "web"
+    root.mkdir()
+    script = root / "app.js"
+    script.write_text("const transform = x => x + 1;\n")
+    graph = PropertyGraph()
+    module = graph.add_vertex("module", name="app", path=str(script))
+    func = graph.add_vertex("function", name="transform", path=str(script), line=1,
+                            end_line=1, complexity=1, source="x => x + 1")
+    graph.add_edge("defines", module, func)
+    db = tmp_path / "db.sqlite"
+    persist_graph(graph, db)
+
+    report = root / "lcov.info"
+    report.write_text("SF:app.js\nDA:1,0\nend_of_record\n")
+    import_coverage(db, report)
+
+    _, rows = execute_sql_query(db, get_query_template("uncovered_functions").sql)
+    assert [(r["name"], r["statements"]) for r in rows] == [("transform", 1)]
+
+
+def test_a_multi_line_signature_is_not_part_of_the_body(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "mod.py").write_text("def f(\n    a,\n    b,\n):\n    return a + b\n")
+    db = tmp_path / "db.sqlite"
+    persist_graph(index_directory(root), db)
+    report = root / "coverage.json"
+    report.write_text(json.dumps({"files": {"mod.py": {"executed_lines": [1], "missing_lines": [5]}}}))
+    import_coverage(db, report)
+    row = _function_rows(db)["f"]
+    assert (row["statements"], row["covered"]) == (1, 0)
+

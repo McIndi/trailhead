@@ -192,6 +192,17 @@ def _visit(
         _visit_children(node, graph, module_v, class_v, source)
 
 
+def _body_line(node) -> int:
+    """First line of a def/class body.
+
+    The ``def``/``class`` line itself runs when the module is imported, so
+    coverage of a function starts at its body (this also skips the rest of
+    a signature that spans several lines).
+    """
+    body = node.child_by_field_name("body")
+    return (body.start_point[0] if body is not None else node.start_point[0]) + 1
+
+
 def _handle_class(
     node, graph: PropertyGraph, module_v: Vertex, source: bytes
 ) -> None:
@@ -203,6 +214,7 @@ def _handle_class(
         "path": module_v.properties["path"],
         "line": node.start_point[0] + 1,
         "end_line": node.end_point[0] + 1,
+        "body_line": _body_line(node),
     }
     class_docstring = _extract_docstring(node, source)
     if class_docstring is not None:
@@ -246,6 +258,7 @@ def _handle_function(
         "path": module_v.properties["path"],
         "line": node.start_point[0] + 1,
         "end_line": node.end_point[0] + 1,
+        "body_line": _body_line(node),
         "source": _text(node, source),
         "complexity": _compute_cyclomatic_complexity(node),
     }
