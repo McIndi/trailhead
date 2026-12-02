@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 
-
 def search_vertices(
     db_path: Path,
     *,
@@ -43,8 +42,9 @@ def search_vertices(
         clauses.append("label = ?")
         params.append(label)
     if path_contains:
-        clauses.append("json_extract(properties_json, '$.path') LIKE ?")
-        params.append(f"%{path_contains}%")
+        # Compare with forward slashes so a/b matches a Windows path.
+        clauses.append("replace(json_extract(properties_json, '$.path'), char(92), '/') LIKE ?")
+        params.append(f"%{path_contains.replace(chr(92), '/')}%")
 
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     sql = f"""
