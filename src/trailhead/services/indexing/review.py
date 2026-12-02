@@ -14,6 +14,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from trailhead.services.indexing.adapters import parse_file
+from trailhead.services.indexing.graph import PropertyGraph
 from trailhead.services.indexing.impact import Impact, impact_of
 from trailhead.services.indexing.paths import is_test_path
 
@@ -117,6 +119,17 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
             {path: lines for path, lines in removed.items() if lines})
 
 
+def _function_names(path: Path) -> set[str] | None:
+    """Names of the functions in *path* now, from its language adapter, or
+    None when it can't be parsed."""
+    try:
+        graph = PropertyGraph()
+        parse_file(path, graph)
+    except Exception:  # no adapter, unreadable, or a parse error
+        return None
+    return {v.properties.get("name") for v in graph.vertices("function")}
+
+
 @dataclass
 class ChangedFunction:
     impact: Impact
@@ -199,22 +212,27 @@ def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None
                 vertex_id = min(inside, key=lambda s: s[2] - s[1])[0]
                 hits[vertex_id] = hits.get(vertex_id, 0) + 1
 
-    # Whole functions deleted from a file that still exists: while the index
-    # predates the deletion, its spans use the old line numbers, so the old
-    # side of the diff finds them.  Only functions no longer defined in the
-    # file count, so an edited function isn't reported twice.
+    # Whole functions deleted from a file that still exists.  Only while the
+    # index predates the file's current contents (its recorded mtime
+    # differs) do the indexed spans use the old line numbers that the old
+    # side of the diff refers to.  A function counts only if parsing the
+    # current file with its language adapter no longer finds a function of
+    # that name, so a function that merely moved or was edited isn't
+    # reported as removed.
+    stale = set(result.stale_files)
     gone: dict[str, int] = {}
     for path, lines in removed.items():
-        try:
-            text = Path(path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        if path not in stale:
+            continue
+        current = _function_names(Path(path))
+        if current is None:
             continue
         for vertex_id, line, end_line in by_path.get(path, []):
-            if vertex_id in hits or not any(line <= n <= end_line for n in lines):
+            if vertex_id in hits or names[vertex_id] in current:
                 continue
-            pattern = rf"^\s*(?:async\s+)?(?:def|class)\s+{re.escape(names[vertex_id])}\b"
-            if not re.search(pattern, text, re.MULTILINE):
-                gone[vertex_id] = sum(1 for n in lines if line <= n <= end_line)
+            overlap = sum(1 for n in lines if line <= n <= end_line)
+            if overlap:
+                gone[vertex_id] = overlap
 
     impacts = {i.vertex_id: i for i in impact_of(db_path, list(hits) + list(gone),
                                                  max_depth=max_depth)}

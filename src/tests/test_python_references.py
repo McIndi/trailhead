@@ -377,3 +377,21 @@ def test_every_conditional_definition_of_an_entry_point_is_config_referenced(pro
     assert len(entries) == 2
     assert all(v.properties.get("config_references") == [str(tmp_path / "pyproject.toml")]
                for v in entries)
+
+
+def test_json_export_works_with_conditional_definitions(tmp_path, capsys):
+    from trailhead.cli.app import main
+
+    _write(tmp_path, {"mod.py": """
+        import sys
+
+        if sys.platform == "win32":
+            def main():
+                pass
+        else:
+            def main():
+                pass
+    """})
+    assert main(["index", str(tmp_path), "--in-memory", "--output", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert not any(k.startswith("_") for v in data["vertices"] for k in v)

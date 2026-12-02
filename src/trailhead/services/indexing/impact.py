@@ -13,7 +13,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from trailhead.services.indexing.paths import is_test_path
+from trailhead.services.indexing.paths import is_test_function
 
 _EDGE_LABELS = ("calls", "references")
 
@@ -49,7 +49,7 @@ class Impact:
     def tests(self) -> list[Caller]:
         """Test functions that reach the function (directly or not)."""
         return [c for c in self.callers
-                if c.label == "function" and is_test_path(c.path) and c.name.startswith("test")]
+                if c.label == "function" and is_test_function(c.name, c.path)]
 
     @property
     def test_files(self) -> dict[str, int]:
