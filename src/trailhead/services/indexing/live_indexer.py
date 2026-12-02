@@ -16,6 +16,7 @@ from trailhead.services.indexing.adapters import supported_suffixes
 from trailhead.services.indexing.discovery import discover_source_files
 from trailhead.services.indexing.discovery import load_ignore_spec
 from trailhead.services.indexing.discovery import should_index_path
+from trailhead.services.indexing.sqlite_store import embeddings_need_rebuild
 from trailhead.services.indexing.sqlite_store import get_indexed_files
 from trailhead.services.indexing.sqlite_store import persist_graph
 from trailhead.services.indexing.sqlite_store import persist_indexed_files
@@ -103,6 +104,12 @@ class LiveIndexer:
 
         if not indexed_files:
             logger.info("No indexed files found — performing full index build")
+            self.rebuild_full_index()
+            return
+
+        if self.model_name and embeddings_need_rebuild(self.db_path):
+            logger.info("The embeddings were built from an older embedding text — "
+                        "rebuilding the index and its embeddings")
             self.rebuild_full_index()
             return
 

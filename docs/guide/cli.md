@@ -66,6 +66,8 @@ th index . --sqlite-db ./.trailhead/graph.db --embed-model sentence-transformers
 th index . --sqlite-db ./.trailhead/graph.db --embed-model sentence-transformers/all-MiniLM-L6-v2 --embed-cache-dir C:\models\cache
 ```
 
+Each module, class and function is embedded from its name (also split into words: `getNormalBackup` → "get normal backup"), a short location, the first paragraph of its docstring and, for functions, its source without the docstring, up to about 1,000 characters. So `th query similar "fork the process into the background"` can find a function by what it does, not only by its name. Indexes whose embeddings were built from an older version of this text are re-embedded in full the next time `th index` or `th serve` runs with a model.
+
 When `sqlite-vector` can be loaded, trailhead also initializes vector search
 for the `vertex_embeddings.embedding` column. If extension loading is
 unavailable on your platform build, embeddings are still stored as Float32
