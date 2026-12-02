@@ -131,6 +131,18 @@ th query template uncovered_functions --output json
 
 Table output leaves out the long `source` and `docstring` columns unless you name them with `--columns`.
 
+## impact
+
+Show what depends on a function: every caller, direct or not (through `calls` and `references` edges), and the test functions among them. With coverage imported, it also shows the function's measured coverage.
+
+```powershell
+th impact send_request
+th impact claim --path jobs/queue --depth 2
+th impact Store.save --output json
+```
+
+Use `Class.method` to pick a method of one class, and `--path` when several files define the same name.
+
 ## coverage
 
 Import a test coverage report so queries can use measured coverage. The format is detected from the content: coverage.py JSON (`coverage json`), LCOV (`lcov.info`), or Cobertura XML (`coverage xml`, Jest, coverlet, gocover-cobertura and others).

@@ -721,7 +721,122 @@ ORDER BY v.complexity DESC, lines DESC, v.path, v.line;
     ),
 )
 
-_QUERY_TEMPLATES = _QUERY_TEMPLATES + _COVERAGE_TEMPLATES + _STRUCTURE_TEMPLATES
+_REFACTORING_TEMPLATES: tuple[QueryTemplate, ...] = (
+    QueryTemplate(
+        name="duplicate_function_bodies",
+        category="refactoring",
+        title="Duplicate Function Bodies",
+        description=(
+            "Python functions of 5 or more lines whose bodies are identical once "
+            "comments, docstrings and whitespace are ignored; each group shares a "
+            "body_hash. Candidates for one shared function. Test code is left out."
+        ),
+        sql=f"""
+WITH bodies AS (
+  SELECT
+    v.id AS vertex_id, v.name, v.path, v.line,
+    json_extract(v.properties_json, '$.body_hash') AS body_hash,
+    COALESCE(json_extract(v.properties_json, '$.end_line'), v.line) - v.line + 1 AS lines
+  FROM vertices v
+  WHERE v.label = 'function'
+    AND json_extract(v.properties_json, '$.body_hash') IS NOT NULL
+    {_NOT_TEST_PATH.replace("path", "v.path")}
+),
+groups AS (
+  SELECT body_hash, COUNT(*) AS copies, MAX(lines) AS lines
+  FROM bodies
+  WHERE lines >= 5
+  GROUP BY body_hash
+  HAVING COUNT(*) > 1
+)
+SELECT g.copies, g.lines, b.name, b.path, b.line, b.body_hash, b.vertex_id
+FROM groups g JOIN bodies b ON b.body_hash = g.body_hash
+ORDER BY g.copies * g.lines DESC, b.body_hash, b.path, b.line;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="oversized_functions",
+        category="refactoring",
+        title="Oversized Functions",
+        description=(
+            "Functions of 60 or more lines or complexity 15 or more, ranked by "
+            "lines/40 + complexity/10 + distinct callees/15. Candidates for splitting. "
+            "Test code is left out."
+        ),
+        sql=f"""
+WITH sized AS (
+  SELECT
+    v.id AS vertex_id, v.name, v.path, v.line, v.complexity,
+    COALESCE(json_extract(v.properties_json, '$.end_line'),
+             v.line + LENGTH(COALESCE(json_extract(v.properties_json, '$.source'), ''))
+                    - LENGTH(REPLACE(COALESCE(json_extract(v.properties_json, '$.source'), ''), CHAR(10), '')))
+      - v.line + 1 AS lines,
+    (SELECT COUNT(DISTINCT e.in_v_id) FROM edges e
+      WHERE e.out_v_id = v.id AND e.label = 'calls') AS callees
+  FROM vertices v
+  WHERE v.label = 'function'
+    {_NOT_TEST_PATH.replace("path", "v.path")}
+)
+SELECT
+  name, path, line, lines, complexity, callees,
+  ROUND(lines / 40.0 + COALESCE(complexity, 0) / 10.0 + callees / 15.0, 1) AS score,
+  vertex_id
+FROM sized
+WHERE lines >= 60 OR COALESCE(complexity, 0) >= 15
+ORDER BY score DESC, path, line;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="module_call_cycles",
+        category="refactoring",
+        title="Module Call Cycles",
+        description=(
+            "Groups of source files that call or reference each other in a cycle "
+            "(strongly connected components of exact calls and references between "
+            "files). Function-level imports can hide these from the import graph. "
+            "Test code is left out."
+        ),
+        sql=f"""
+WITH RECURSIVE
+file_edges(src, dst) AS (
+  SELECT DISTINCT a.path, b.path
+  FROM edges e
+  JOIN vertices a ON a.id = e.out_v_id
+  JOIN vertices b ON b.id = e.in_v_id
+  WHERE e.label IN ('calls', 'references')
+    AND COALESCE(json_extract(e.properties_json, '$.resolution'), 'exact') = 'exact'
+    AND a.path != '' AND b.path != '' AND a.path != b.path
+    {_NOT_TEST_PATH.replace("path", "a.path")}
+    {_NOT_TEST_PATH.replace("path", "b.path")}
+),
+reach(src, dst) AS (
+  SELECT src, dst FROM file_edges
+  UNION
+  SELECT r.src, f.dst FROM reach r JOIN file_edges f ON f.src = r.dst
+),
+members(path) AS (
+  SELECT src FROM reach WHERE src = dst
+),
+components AS (
+  SELECT
+    m.path,
+    (SELECT MIN(r.dst) FROM reach r
+      WHERE r.src = m.path
+        AND EXISTS (SELECT 1 FROM reach back WHERE back.src = r.dst AND back.dst = m.path)
+    ) AS component
+  FROM members m
+)
+SELECT
+  (SELECT COUNT(*) FROM components c2 WHERE c2.component = c.component) AS files,
+  c.component, c.path
+FROM components c
+ORDER BY files DESC, c.component, c.path;
+""".strip(),
+    ),
+)
+
+_QUERY_TEMPLATES = (_QUERY_TEMPLATES + _COVERAGE_TEMPLATES + _STRUCTURE_TEMPLATES
+                    + _REFACTORING_TEMPLATES)
 
 
 def list_query_templates() -> list[dict[str, str]]:

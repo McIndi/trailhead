@@ -231,6 +231,18 @@ th query template uncovered_functions --output json
 
 Table output leaves out the long `source` and `docstring` columns unless you name them with `--columns`.
 
+### impact
+
+Show what depends on a function: every caller, direct or not (through `calls` and `references` edges), and the test functions among them. With coverage imported, it also shows the function's measured coverage.
+
+```powershell
+th impact send_request
+th impact claim --path jobs/queue --depth 2
+th impact Store.save --output json
+```
+
+Use `Class.method` to pick a method of one class, and `--path` when several files define the same name.
+
 ### coverage
 
 Import a test coverage report so queries can use measured coverage. The format is detected from the content: coverage.py JSON (`coverage json`), LCOV (`lcov.info`), or Cobertura XML (`coverage xml`, Jest, coverlet, gocover-cobertura and others).
@@ -314,7 +326,7 @@ For Python, `calls` edges are resolved the way Python resolves names: enclosing 
 
 Incremental re-indexing keeps the calls within the changed file; calls to and from other files come back on the next full `th index`.
 
-`references` edges (Python) link a function, class or module to a function it uses as a value rather than calls: a callback (`register(handler)`, `Thread(target=self.run)`), a registry entry (`{"x": handler}`), a decorator, a module- or class-level call (`VALUE = build()`), a name in `__all__`, or a `"package.module:function"` string. They are resolved like calls but never inferred. A function named in a `"package.module:function"` value of the nearest `pyproject.toml` (entry points, plugin declarations) gets a `config_references` property listing that file. Python functions and classes also record `decorators` (the decorator expressions, in order), `end_line` and `body_line`.
+`references` edges (Python) link a function, class or module to a function it uses as a value rather than calls: a callback (`register(handler)`, `Thread(target=self.run)`), a registry entry (`{"x": handler}`), a decorator, a module- or class-level call (`VALUE = build()`), a name in `__all__`, or a `"package.module:function"` string. They are resolved like calls but never inferred. A function named in a `"package.module:function"` value of the nearest `pyproject.toml` (entry points, plugin declarations) gets a `config_references` property listing that file. Python functions and classes also record `decorators` (the decorator expressions, in order), `end_line` and `body_line`; functions also record `body_hash`, a hash of the body that ignores comments, the docstring and whitespace (used by `duplicate_function_bodies`).
 
 **Coverage** (filled by `th coverage import`):
 
@@ -395,6 +407,7 @@ Templates are pre-built SQL queries runnable without writing any SQL. Categories
 | `coverage` | `coverage_risk_hotspots`, `uncovered_functions`, `coverage_by_file`, `unmeasured_files` (measured; need `th coverage import`) |
 | `architecture` | `duplicate_symbol_names`, `dependency_hotspots`, `external_dependency_pressure`, `entry_points`, `possibly_dead_functions` |
 | `calls` | `most_called_functions`, `call_graph_hubs` |
+| `refactoring` | `duplicate_function_bodies`, `oversized_functions`, `module_call_cycles` |
 | `data_health` | `missing_source_for_functions`, `orphan_edges` |
 
 ### Typical workflow for code exploration
