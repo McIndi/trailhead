@@ -179,3 +179,12 @@ class LanguageAdapter(ABC):
         references can override this hook.
         """
         return None
+
+    def finalize_incremental(self, graph: PropertyGraph) -> None:
+        """Finalize a graph holding the one file being re-indexed.
+
+        Called by incremental re-indexing instead of :meth:`finalize`.
+        Override it to restore what :meth:`finalize` adds that the single
+        file is enough for; the default does nothing.
+        """
+        return None

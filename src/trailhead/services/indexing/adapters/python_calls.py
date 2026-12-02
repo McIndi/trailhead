@@ -577,6 +577,8 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
                     content = [c for c in item.children if c.type == "string_content"]
                     if len(content) == 1:
                         handle_reference([_text(content[0], source)], scopes)
+            if right is not None:
+                walk(right, scopes)  # __all__ = make_exports() still calls make_exports
             return
         target_field = _TARGET_FIELDS.get(t)
         if target_field is not None:
@@ -610,6 +612,12 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
                         (c for c in child.children if c.type == "identifier"), None)
                     if ident is not None:
                         names.add(_text(ident, source))
+            # Default values are evaluated where the lambda is defined.
+            for param in (params.children if params is not None else []):
+                if param.type in ("default_parameter", "typed_default_parameter"):
+                    value = param.child_by_field_name("value")
+                    if value is not None:
+                        walk(value, scopes)
             scope = _Scope("lambda", None, {}, names)
             for child in node.children:
                 if not _same(child, params):
@@ -720,8 +728,13 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
 
 # ── finalize ──────────────────────────────────────────────────────────────────
 
-def resolve_pending_calls(graph: PropertyGraph) -> None:
-    """Resolve the calls that :func:`collect_calls` could not resolve alone."""
+def resolve_pending_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
+    """Resolve the calls that :func:`collect_calls` could not resolve alone.
+
+    With ``infer=False`` (re-indexing one file, where "the only method with
+    this name" would be judged on that file alone) no call is inferred.
+    """
+    inferring = infer
     modules = [v for v in graph.vertices("module") if "_py_module" in v.properties]
     if not modules:
         return
@@ -846,7 +859,7 @@ def resolve_pending_calls(graph: PropertyGraph) -> None:
         return None
 
     def infer(attr: str, from_test: bool) -> Vertex | None:
-        if attr in _COMMON_METHOD_NAMES or attr.startswith("__"):
+        if not inferring or attr in _COMMON_METHOD_NAMES or attr.startswith("__"):
             return None
         pool = methods_by_name if from_test else product_methods_by_name
         candidates = pool.get(attr, [])
