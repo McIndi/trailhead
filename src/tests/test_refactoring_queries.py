@@ -165,3 +165,14 @@ def test_same_tokens_nested_differently_are_not_duplicates(indexed):
     after = "def after(x):\n    result = 0\n    if x:\n        result = 1\n    return result\n    pass\n"
     db = indexed({"a.py": inside, "b.py": after})
     assert _rows(db, "duplicate_function_bodies") == []
+
+
+def test_a_leading_f_string_is_not_a_docstring(indexed):
+    body = "    total = 0\n    for i in range(3):\n        total += i\n    return total\n"
+    db = indexed({
+        "a.py": 'def first():\n    f"{save()}"\n' + body,
+        "b.py": 'def second():\n    f"{delete()}"\n' + body,
+        "c.py": 'def third():\n    """Same body, a real docstring."""\n' + body,
+        "d.py": 'def fourth():\n' + body,
+    })
+    assert sorted(r["name"] for r in _rows(db, "duplicate_function_bodies")) == ["fourth", "third"]

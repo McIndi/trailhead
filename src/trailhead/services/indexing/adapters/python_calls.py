@@ -440,9 +440,11 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
         for any other local name, or ``("unknown",)`` (module-level imports
         and builtins are settled in finalize).
         """
-        for scope in reversed(scopes):
-            if scope.kind == "class":
-                continue  # class bodies are not visible from their methods
+        for depth, scope in enumerate(reversed(scopes)):
+            if scope.kind == "class" and depth > 0:
+                # A class's namespace is visible to code running directly in
+                # its body, but not from its methods, lambdas or comprehensions.
+                continue
             if name in scope.defs:
                 return ("def", scope.defs[name])
             if name in scope.imports:
@@ -1005,6 +1007,7 @@ def resolve_pending_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
                 symbol, rest = method(symbol, rest[0]), []
             if symbol is None or rest:
                 continue
-            refs = symbol.properties.setdefault("config_references", [])
-            if str(config) not in refs:
-                refs.append(str(config))
+            for target in _with_alternates(symbol):  # if/else definitions: every one
+                refs = target.properties.setdefault("config_references", [])
+                if str(config) not in refs:
+                    refs.append(str(config))

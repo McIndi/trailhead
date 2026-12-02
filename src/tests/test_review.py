@@ -176,3 +176,24 @@ def test_a_deleted_module_selects_its_callers_tests(repo):
     assert [Path(p).name for p in result.deleted_files] == ["core.py"]
     assert {f.impact.name for f in result.functions} == {"stable", "target", "lonely"}
     assert [Path(p).name for p in result.test_files] == ["test_api.py"]
+
+
+def test_a_function_removed_from_a_surviving_file_selects_its_callers_tests(repo):
+    db = _index(repo)                      # built before the removal
+    core = repo / "pkg" / "core.py"
+    text = core.read_text()
+    start, end = text.index("def target"), text.index("def lonely")
+    core.write_text(text[:start] + text[end:])
+    result = review(db, repo, "main")
+    removed = [f for f in result.functions if f.removed]
+    assert [f.impact.name for f in removed] == ["target"]
+    assert "stable" not in {f.impact.name for f in result.functions}
+    assert [Path(p).name for p in result.test_files] == ["test_api.py"]
+
+
+def test_deleted_test_files_are_not_selected(repo):
+    db = _index(repo)
+    (repo / "tests" / "test_api.py").unlink()
+    result = review(db, repo, "main")
+    assert result.test_files == []
+    assert [Path(p).name for p in result.deleted_files] == ["test_api.py"]
