@@ -243,6 +243,20 @@ th impact Store.save --output json
 
 Use `Class.method` to pick a method of one class, and `--path` when several files define the same name.
 
+### review
+
+Review a change before you merge it: the functions it touches, each one's callers, the tests that reach it and its coverage, and the test files to run. It compares the working tree, including uncommitted and untracked files, with the merge base of `--base`.
+
+```powershell
+th index .                                   # so line numbers match the working tree
+th coverage import coverage.json             # optional: measured coverage instead of the call graph
+th review --base main
+th review --base origin/main --output markdown   # paste into a pull request
+pytest $(th review --tests-only)             # run only the tests that reach the change
+```
+
+A changed function is flagged "not covered" when imported coverage says its body never ran. Without coverage, it is flagged "no test found" when no test reaches it through the call graph. Calls the graph can't follow, such as dynamic dispatch and `getattr`, are missed. `th review` warns when a changed file was modified after it was last indexed.
+
 ### coverage
 
 Import a test coverage report so queries can use measured coverage. The format is detected from the content: coverage.py JSON (`coverage json`), LCOV (`lcov.info`), or Cobertura XML (`coverage xml`, Jest, coverlet, gocover-cobertura and others).
