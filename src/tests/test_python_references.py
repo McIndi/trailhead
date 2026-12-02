@@ -333,3 +333,47 @@ def test_incremental_reindex_keeps_config_references(tmp_path):
     assert json.loads(refs["entry"]) == [str(tmp_path / "pyproject.toml")]
     _, rows = execute_sql_query(db, get_query_template("possibly_dead_functions").sql)
     assert [r["name"] for r in rows] == ["added"]
+
+
+def test_class_body_code_sees_the_class_namespace_but_methods_do_not(project):
+    graph = project({
+        "mod.py": """
+            def build():
+                return "module"
+
+            class C:
+                def build():
+                    return "class"
+
+                VALUE = build()
+
+                def method(self):
+                    return build()
+        """,
+    })
+    refs = {(e.out_v.properties["name"], e.in_v.properties["line"]) for e in graph.edges("references")}
+    calls = {(e.out_v.properties["name"], e.in_v.properties["line"]) for e in graph.edges("calls")}
+    # The module's build() is on line 2, the class's on line 6.
+    assert ("C", 6) in refs and ("C", 2) not in refs   # VALUE = build(): the class's build
+    assert ("method", 2) in calls                       # a method sees the module's build
+
+
+def test_every_conditional_definition_of_an_entry_point_is_config_referenced(project, tmp_path):
+    graph = project({
+        "pyproject.toml": '[project.scripts]\ntool = "pkg.cli:entry"\n',
+        "pkg/__init__.py": "",
+        "pkg/cli.py": """
+            import sys
+
+            if sys.platform == "win32":
+                def entry():
+                    pass
+            else:
+                def entry():
+                    pass
+        """,
+    })
+    entries = [v for v in graph.vertices("function") if v.properties["name"] == "entry"]
+    assert len(entries) == 2
+    assert all(v.properties.get("config_references") == [str(tmp_path / "pyproject.toml")]
+               for v in entries)
