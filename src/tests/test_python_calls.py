@@ -394,3 +394,34 @@ def test_comprehension_and_lambda_names_stay_in_their_own_scope(project):
     assert ("use", "mod.py:helper") in pairs
     assert ("use", "mod.py:get") not in pairs
     assert ("shadowed", "mod.py:helper") not in pairs
+
+
+# ── namespace packages (no __init__.py) ────────────────────────────────────
+
+
+def test_an_import_from_a_namespace_package_is_resolved(project):
+    graph = project({
+        "pkg/core.py": "def helper():\n    return 1\n",
+        "pkg/sub/deep.py": "def leaf():\n    return 2\n",
+        "tests/test_core.py": (
+            "from pkg.core import helper\n"
+            "import pkg.sub.deep\n\n\n"
+            "def test_helper():\n"
+            "    assert helper() == 1\n"
+            "    assert pkg.sub.deep.leaf() == 2\n"
+        ),
+    })
+    assert {("test_helper", "core.py:helper"), ("test_helper", "deep.py:leaf")} <= _pairs(graph)
+
+
+def test_an_ambiguous_namespace_module_is_not_resolved(project):
+    graph = project({
+        "one/pkg/core.py": "def helper():\n    return 1\n",
+        "two/pkg/core.py": "def helper():\n    return 2\n",
+        "tests/test_core.py": (
+            "from pkg.core import helper\n\n\n"
+            "def test_helper():\n"
+            "    assert helper()\n"
+        ),
+    })
+    assert not {pair for pair in _pairs(graph) if pair[0] == "test_helper"}

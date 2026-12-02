@@ -72,7 +72,10 @@ def run_impact(args: argparse.Namespace) -> int:
         print(f"  callers: {len(r.direct_callers)} direct, {len(r.callers)} in all")
         for c in r.direct_callers[: args.limit]:
             where = f"{c.path}:{c.line}" if c.line is not None else c.path
-            print(f"    {c.name}  {where}")
+            # A module or class uses the function at its top level, for
+            # example in a registry or a module-level call.
+            kind = "" if c.label == "function" else f" ({c.label})"
+            print(f"    {c.name}{kind}  {where}")
         if len(r.direct_callers) > args.limit:
             print(f"    ... {len(r.direct_callers) - args.limit} more")
         files = r.test_files
