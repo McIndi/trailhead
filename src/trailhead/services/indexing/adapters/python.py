@@ -228,11 +228,12 @@ def _body_hash(node, source: bytes) -> str | None:
         return None
     parts: list[str] = []
     children = list(body.children)
-    # Skip the docstring: a leading constant string.  An f-string there is
-    # not a docstring: it runs the code in its {...}, so it stays.
-    if children and children[0].type == "expression_statement" \
-            and children[0].child_count == 1 and children[0].children[0].type == "string" \
-            and not any(c.type == "interpolation" for c in children[0].children[0].children):
+    # Skip the docstring: a leading statement that is a constant string, as
+    # Python decides it (adjacent literals "a " "b" included).  An f-string
+    # there is not a docstring, since it runs the code in its {...}; it fails
+    # literal_eval and stays.
+    if children and children[0].type == "expression_statement" and _is_constant_string(
+            _text(children[0], source)):
         children = children[1:]
     # Each syntax node contributes its type around its children, so the same
     # tokens nested differently (a return inside vs after an if block) hash
@@ -254,6 +255,13 @@ def _body_hash(node, source: bytes) -> str | None:
     if not parts:
         return None
     return hashlib.sha1(" ".join(parts).encode("utf-8")).hexdigest()
+
+
+def _is_constant_string(text: str) -> bool:
+    try:
+        return isinstance(ast.literal_eval(text.strip()), str)
+    except (SyntaxError, ValueError):
+        return False
 
 
 def _body_line(node) -> int:
