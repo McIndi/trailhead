@@ -63,10 +63,22 @@ def changed_lines(root: Path, base: str) -> dict[str, set[int]]:
     "after line N"), so the function it was taken from still counts as
     changed.
     """
+    return _parse_diff(root, base)[0]
+
+
+def removed_lines(root: Path, base: str) -> dict[str, set[int]]:
+    """``{absolute path: old line numbers removed}`` for files that still
+    exist: where a whole function may have been deleted from a file."""
+    return _parse_diff(root, base)[1]
+
+
+def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, set[int]]]:
     merge_base = _git(root, "merge-base", base, "HEAD").strip()
     changed: dict[str, set[int]] = {}
+    removed: dict[str, set[int]] = {}
     old_path: str | None = None
     current: set[int] | None = None
+    current_removed: set[int] | None = None
     deleted = False
     for line in _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
                      "--no-renames", merge_base).splitlines():
@@ -79,13 +91,18 @@ def changed_lines(root: Path, base: str) -> dict[str, set[int]]:
             deleted = new_path is None
             name = old_path if deleted else new_path
             current = changed.setdefault(str((root / name).resolve()), set()) if name else None
+            current_removed = (removed.setdefault(str((root / name).resolve()), set())
+                               if name and not deleted else None)
         elif line.startswith("@@") and current is not None:
             match = _HUNK.match(line)
             if match:
+                old_start, old_count = int(match.group(1)), int(match.group(2) or 1)
                 if deleted:
-                    start, count = int(match.group(1)), int(match.group(2) or 1)
+                    start, count = old_start, old_count
                 else:
                     start, count = int(match.group(3)), int(match.group(4) or 1)
+                    if current_removed is not None and old_count:
+                        current_removed.update(range(old_start, old_start + old_count))
                 current.update(range(start, start + count) if count else [max(start, 1)])
     for name in _git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
         if not name:
@@ -96,13 +113,15 @@ def changed_lines(root: Path, base: str) -> dict[str, set[int]]:
         except OSError:
             continue
         changed[str(path)] = set(range(1, total + 1))
-    return {path: lines for path, lines in changed.items() if lines}
+    return ({path: lines for path, lines in changed.items() if lines},
+            {path: lines for path, lines in removed.items() if lines})
 
 
 @dataclass
 class ChangedFunction:
     impact: Impact
     changed_lines: int
+    removed: bool = False
 
     @property
     def is_test(self) -> bool:
@@ -111,7 +130,7 @@ class ChangedFunction:
     @property
     def untested(self) -> bool:
         """No test reaches it, or the tests that do never run its body."""
-        if self.is_test:
+        if self.is_test or self.removed:
             return False
         if self.impact.measured and self.impact.coverage_pct is not None:
             return self.impact.coverage_pct == 0
@@ -133,12 +152,13 @@ class Review:
         changed test files."""
         files = {p for f in self.functions for p in f.impact.test_files}
         files.update(p for p in self.changed_files if is_test_path(p))
-        return sorted(files)
+        # A deleted test file can't be run (pytest fails on a missing path).
+        return sorted(p for p in files if Path(p).exists())
 
 
 def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None) -> Review:
     root = repository_root(root)
-    changed = changed_lines(root, base)
+    changed, removed = _parse_diff(root, base)
     result = Review(base=base, root=root, changed_files=sorted(changed))
 
     with sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True) as conn:
@@ -149,7 +169,8 @@ def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None
                    COALESCE(json_extract(properties_json, '$.end_line'),
                             line + LENGTH(COALESCE(json_extract(properties_json, '$.source'), ''))
                                  - LENGTH(REPLACE(COALESCE(json_extract(properties_json, '$.source'), ''),
-                                                  CHAR(10), ''))) AS end_line
+                                                  CHAR(10), ''))) AS end_line,
+                   name
             FROM vertices WHERE label = 'function' AND line IS NOT NULL
         """).fetchall()
 
@@ -162,9 +183,11 @@ def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None
             result.stale_files.append(path)
 
     by_path: dict[str, list[tuple[str, int, int]]] = {}
-    for vertex_id, path, line, end_line in rows:
-        if path in changed:
+    names: dict[str, str] = {}
+    for vertex_id, path, line, end_line, name in rows:
+        if path in changed or path in removed:
             by_path.setdefault(path, []).append((vertex_id, line, end_line))
+            names[vertex_id] = name
 
     hits: dict[str, int] = {}
     for path, lines in changed.items():
@@ -176,9 +199,28 @@ def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None
                 vertex_id = min(inside, key=lambda s: s[2] - s[1])[0]
                 hits[vertex_id] = hits.get(vertex_id, 0) + 1
 
-    impacts = {i.vertex_id: i for i in impact_of(db_path, list(hits), max_depth=max_depth)}
+    # Whole functions deleted from a file that still exists: while the index
+    # predates the deletion, its spans use the old line numbers, so the old
+    # side of the diff finds them.  Only functions no longer defined in the
+    # file count, so an edited function isn't reported twice.
+    gone: dict[str, int] = {}
+    for path, lines in removed.items():
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for vertex_id, line, end_line in by_path.get(path, []):
+            if vertex_id in hits or not any(line <= n <= end_line for n in lines):
+                continue
+            pattern = rf"^\s*(?:async\s+)?(?:def|class)\s+{re.escape(names[vertex_id])}\b"
+            if not re.search(pattern, text, re.MULTILINE):
+                gone[vertex_id] = sum(1 for n in lines if line <= n <= end_line)
+
+    impacts = {i.vertex_id: i for i in impact_of(db_path, list(hits) + list(gone),
+                                                 max_depth=max_depth)}
     result.functions = sorted(
-        (ChangedFunction(impacts[v], n) for v, n in hits.items() if v in impacts),
+        [ChangedFunction(impacts[v], n) for v, n in hits.items() if v in impacts]
+        + [ChangedFunction(impacts[v], n, removed=True) for v, n in gone.items() if v in impacts],
         key=lambda f: (f.is_test, not f.untested, -(f.impact.complexity or 0), f.impact.path,
                        f.impact.line or 0))
     return result
