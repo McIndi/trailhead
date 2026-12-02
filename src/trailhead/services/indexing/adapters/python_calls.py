@@ -59,6 +59,7 @@ import threading
 from pathlib import Path
 
 from trailhead.services.indexing.graph import PropertyGraph, Vertex
+from trailhead.services.indexing.paths import is_test_path
 
 logger = logging.getLogger(__name__)
 
@@ -89,14 +90,6 @@ _COMMON_METHOD_NAMES: frozenset[str] = frozenset().union(*(
         collections.OrderedDict, collections.defaultdict,
     )
 ))
-
-
-def is_test_path(path: str) -> bool:
-    """True for files that look like tests (by directory or file name)."""
-    p = Path(path)
-    if p.name.startswith("test_") or p.stem.endswith("_test") or p.name == "conftest.py":
-        return True
-    return any(part in ("test", "tests", "testing", "testsuite") for part in p.parts[:-1])
 
 
 # ── parse time ────────────────────────────────────────────────────────────────

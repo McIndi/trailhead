@@ -25,6 +25,7 @@ Edge labels
 from __future__ import annotations
 
 import ast
+import hashlib
 import logging
 from pathlib import Path
 
@@ -217,6 +218,52 @@ def _decorators(node, source: bytes) -> list[str]:
     return found
 
 
+def _body_hash(node, source: bytes) -> str | None:
+    """A hash of a function's body that ignores comments, the docstring and
+    whitespace, so copies that differ only in those hash the same, but keeps
+    the syntax tree's shape.  The function's name and signature are not
+    part of it."""
+    body = node.child_by_field_name("body")
+    if body is None:
+        return None
+    parts: list[str] = []
+    children = list(body.children)
+    # Skip the docstring: a leading statement that is a constant string, as
+    # Python decides it (adjacent literals "a " "b" included).  An f-string
+    # there is not a docstring, since it runs the code in its {...}; it fails
+    # literal_eval and stays.
+    if children and children[0].type == "expression_statement" and _is_constant_string(
+            _text(children[0], source)):
+        children = children[1:]
+    # Each syntax node contributes its type around its children, so the same
+    # tokens nested differently (a return inside vs after an if block) hash
+    # differently.  Comments and whitespace contribute nothing.
+    stack: list = [(n, False) for n in reversed(children)]
+    while stack:
+        n, closing = stack.pop()
+        if closing:
+            parts.append(">")
+            continue
+        if n.type == "comment":
+            continue
+        if n.child_count == 0:
+            parts.append(_text(n, source))
+        else:
+            parts.append(f"<{n.type}")
+            stack.append((n, True))
+            stack.extend((c, False) for c in reversed(n.children))
+    if not parts:
+        return None
+    return hashlib.sha1(" ".join(parts).encode("utf-8")).hexdigest()
+
+
+def _is_constant_string(text: str) -> bool:
+    try:
+        return isinstance(ast.literal_eval(text.strip()), str)
+    except (SyntaxError, ValueError):
+        return False
+
+
 def _body_line(node) -> int:
     """First line of a def/class body.
 
@@ -286,6 +333,7 @@ def _handle_function(
         "end_line": node.end_point[0] + 1,
         "body_line": _body_line(node),
         "decorators": _decorators(node, source),
+        "body_hash": _body_hash(node, source),
         "source": _text(node, source),
         "complexity": _compute_cyclomatic_complexity(node),
     }
