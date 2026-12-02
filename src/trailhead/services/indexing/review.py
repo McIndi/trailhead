@@ -14,7 +14,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from trailhead.services.indexing.adapters import parse_file
+from trailhead.services.indexing.adapters import has_adapter, parse_file
 from trailhead.services.indexing.graph import PropertyGraph
 from trailhead.services.indexing.impact import Impact, impact_of
 from trailhead.services.indexing.paths import is_test_path
@@ -120,14 +120,29 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
 
 
 def _function_names(path: Path) -> set[str] | None:
-    """Names of the functions in *path* now, from its language adapter, or
-    None when it can't be parsed."""
+    """Qualified names (``Class.method``, ``outer.inner``, ``function``) of
+    the functions in *path* now, from its language adapter, or None when it
+    can't be parsed.  Qualifying by owner keeps a surviving ``B.run`` from
+    hiding a removed ``A.run``."""
     try:
         graph = PropertyGraph()
         parse_file(path, graph)
     except Exception:  # no adapter, unreadable, or a parse error
         return None
-    return {v.properties.get("name") for v in graph.vertices("function")}
+    owner = {e.in_v.id: e.out_v.properties.get("name")
+             for e in graph.edges() if e.label in ("has_method", "defines")
+             and e.out_v.label != "module"}
+    return {f"{owner[v.id]}.{v.properties.get('name')}" if v.id in owner else v.properties.get("name")
+            for v in graph.vertices("function")}
+
+
+def _runnable_test_file(path: str) -> bool:
+    p = Path(path)
+    if not has_adapter(p) or not is_test_path(path) or p.name == "conftest.py":
+        return False
+    if p.suffix == ".py":  # pytest and unittest collect test_*.py and *_test.py
+        return p.name.startswith("test_") or p.stem.endswith("_test")
+    return True
 
 
 @dataclass
@@ -165,8 +180,10 @@ class Review:
         changed test files."""
         files = {p for f in self.functions for p in f.impact.test_files}
         files.update(p for p in self.changed_files if is_test_path(p))
-        # A deleted test file can't be run (pytest fails on a missing path).
-        return sorted(p for p in files if Path(p).exists())
+        # Only files a test runner can be given: they exist (pytest fails on
+        # a missing path) and are test modules, not fixtures or data under a
+        # tests directory (tests/data/input.json) or helpers like conftest.py.
+        return sorted(p for p in files if Path(p).exists() and _runnable_test_file(p))
 
 
 def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None) -> Review:
@@ -183,7 +200,10 @@ def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None
                             line + LENGTH(COALESCE(json_extract(properties_json, '$.source'), ''))
                                  - LENGTH(REPLACE(COALESCE(json_extract(properties_json, '$.source'), ''),
                                                   CHAR(10), ''))) AS end_line,
-                   name
+                   name,
+                   (SELECT o.name FROM edges e JOIN vertices o ON o.id = e.out_v_id
+                     WHERE e.in_v_id = vertices.id AND e.label IN ('has_method', 'defines')
+                       AND o.label != 'module' LIMIT 1) AS owner
             FROM vertices WHERE label = 'function' AND line IS NOT NULL
         """).fetchall()
 
@@ -197,10 +217,10 @@ def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None
 
     by_path: dict[str, list[tuple[str, int, int]]] = {}
     names: dict[str, str] = {}
-    for vertex_id, path, line, end_line, name in rows:
+    for vertex_id, path, line, end_line, name, owner in rows:
         if path in changed or path in removed:
             by_path.setdefault(path, []).append((vertex_id, line, end_line))
-            names[vertex_id] = name
+            names[vertex_id] = f"{owner}.{name}" if owner else name
 
     hits: dict[str, int] = {}
     for path, lines in changed.items():

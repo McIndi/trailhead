@@ -214,3 +214,29 @@ def test_shortening_a_function_does_not_report_the_next_one_removed(tmp_path):
     db = _index(root)                       # fresh: spans use the new line numbers
     result = review(db, root, "main")
     assert [(f.impact.name, f.removed) for f in result.functions] == [("first", False)]
+
+
+def test_tests_only_lists_runnable_test_modules(repo):
+    data = repo / "tests" / "data"
+    data.mkdir()
+    (data / "input.json").write_text("{}\n")
+    (repo / "tests" / "conftest.py").write_text("X = 1\n")
+    (repo / "tests" / "helpers.py").write_text("def helper():\n    return 1\n")
+    db = _index(repo)
+    result = review(db, repo, "main")
+    assert result.test_files == []
+
+
+def test_a_removed_method_is_found_although_another_class_has_one_of_that_name(repo):
+    core = repo / "pkg" / "jobs.py"
+    core.write_text("class A:\n    def run(self):\n        return 1\n\n\n"
+                    "class B:\n    def run(self):\n        return 2\n")
+    (repo / "tests" / "test_jobs.py").write_text(
+        "from pkg.jobs import A\n\n\ndef test_a():\n    assert A().run() == 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "jobs")
+    _git(repo, "switch", "-q", "-c", "drop-a")
+    db = _index(repo)                      # built before A is removed
+    core.write_text("class B:\n    def run(self):\n        return 2\n")
+    result = review(db, repo, "work")
+    assert [(f.impact.name, f.impact.line, f.removed) for f in result.functions if f.removed] == [("run", 2, True)]
