@@ -86,8 +86,9 @@ def run_review(args: argparse.Namespace) -> int:
                        ", ".join(_rel(p, root) for p in result.stale_files[:5]))
 
     if args.tests_only:
+        # Relative to where th runs, so the paths work as arguments here.
         for path in result.test_files:
-            print(_rel(path, root))
+            print(_rel(path, Path.cwd()))
         return 0
 
     rows = [{
