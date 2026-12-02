@@ -150,6 +150,12 @@ def test_an_ambiguous_name_in_other_files_is_not_linked(js):
     assert _calls(index_directory(js)) == set()
 
 
+def test_a_recursive_call_is_not_linked_to_another_file(js):
+    (js / "other.js").write_text("function visit() { return 1; }\n")
+    (js / "tree.js").write_text("function visit(n) { return n ? visit(n.next) : 0; }\n")
+    assert _calls(index_directory(js)) == set()
+
+
 def test_the_own_file_wins_over_other_files(js):
     (js / "a.js").write_text("function save() { return 1; }\n")
     (js / "main.js").write_text("function save() { return 2; }\nfunction main() { return save(); }\n")

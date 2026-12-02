@@ -133,7 +133,10 @@ def resolve_name_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
                 graph.add_edge("calls", caller, callee, resolution=resolution)
 
         for name, qualified in pending:
-            local = [v for v in by_file.get((path, name), ()) if v.id != caller.id]
+            # The caller counts as a function of its file: a recursive call
+            # stays in the file (link() drops the self edge) instead of
+            # falling through to a function of that name in another file.
+            local = by_file.get((path, name), [])
             if local:
                 if not qualified:
                     for callee in local:
