@@ -104,6 +104,7 @@ def run_review(args: argparse.Namespace) -> int:
         "test_files": [_rel(p, root) for p in f.impact.test_files],
         "is_test": f.is_test,
         "untested": f.untested,
+        "removed": f.removed,
         "flag": _flag(f) or None,
     } for f in result.functions]
 
@@ -132,7 +133,7 @@ def run_review(args: argparse.Namespace) -> int:
             print("| Function | Changed lines | Complexity | Coverage | Callers (direct / all) | Tests |")
             print("|---|---|---|---|---|---|")
             for r, f in ((r, f) for r, f in zip(rows, result.functions) if not r["is_test"]):
-                flag = f" ⚠️ {_flag(f)}" if r["untested"] else ""
+                flag = " (removed)" if r["removed"] else (f" ⚠️ {_flag(f)}" if r["untested"] else "")
                 print(f"| `{r['name']}` `{r['path']}:{r['line']}`{flag} | {r['changed_lines']} | "
                       f"{r['complexity']} | {_coverage(f)} | {r['direct_callers']} / {r['all_callers']} "
                       f"| {r['tests']} |")
@@ -145,7 +146,7 @@ def run_review(args: argparse.Namespace) -> int:
     if note:
         print(f"Note:{note}")
     for r, f in ((r, f) for r, f in zip(rows, result.functions) if not r["is_test"]):
-        flag = f"  [{_flag(f)}]" if r["untested"] else ""
+        flag = "  [removed]" if r["removed"] else (f"  [{_flag(f)}]" if r["untested"] else "")
         print(f"  {r['name']}  {r['path']}:{r['line']}  changed {r['changed_lines']}  "
               f"complexity {r['complexity']}  coverage {_coverage(f)}  "
               f"callers {r['direct_callers']}/{r['all_callers']}  tests {r['tests']}{flag}")
