@@ -449,8 +449,8 @@ def _without_docstring(source: str) -> str:
 
     Only the leading string statement of the function's body is removed
     (any quoting style); other string literals, such as a triple-quoted SQL
-    query, stay.  Source that doesn't parse, or a docstring on the same line
-    as the ``def``, is returned unchanged.
+    query, stay.  Source that doesn't parse, or a docstring sharing a line
+    with the ``def`` or with the next statement, is returned unchanged.
     """
     try:
         tree = ast.parse(textwrap.dedent(source))
@@ -465,6 +465,8 @@ def _without_docstring(source: str) -> str:
         return source
     if first.lineno == func.lineno or first.end_lineno is None:
         return source
+    if len(func.body) > 1 and func.body[1].lineno == first.end_lineno:
+        return source  # '"Doc."; return x': code shares the docstring's line
     lines = source.splitlines(keepends=True)
     return "".join(lines[: first.lineno - 1] + lines[first.end_lineno:])
 
