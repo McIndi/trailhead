@@ -55,6 +55,16 @@ def parse_file(path: Path, graph: PropertyGraph) -> Vertex:
     return adapter.parse(path, graph)
 
 
+def finalize_file(graph: PropertyGraph) -> None:
+    """Run each registered adapter's single-file finalize hook once."""
+    seen: set[int] = set()
+    for adapters in _registry.values():
+        for adapter in adapters:
+            if id(adapter) not in seen:
+                seen.add(id(adapter))
+                adapter.finalize_incremental(graph)
+
+
 def finalize_graph(graph: PropertyGraph) -> None:
     """Run each registered adapter's post-parse finalize hook once."""
     seen: set[int] = set()

@@ -18,6 +18,9 @@ Edge labels
   calls      – function → function (call site within a function body);
                properties: resolution ("exact" or "inferred"), see
                :mod:`trailhead.services.indexing.adapters.python_calls`
+  references – function/class/module → function used as a value rather
+               than called (a callback, a registry entry, a decorator);
+               properties: resolution ("exact")
 """
 from __future__ import annotations
 
@@ -54,6 +57,11 @@ class PythonAdapter(LanguageAdapter):
 
     def finalize(self, graph: PropertyGraph) -> None:
         resolve_pending_calls(graph)
+
+    def finalize_incremental(self, graph: PropertyGraph) -> None:
+        # One file only: resolve what that file allows (its own calls and
+        # references, pyproject entry points that name it), without inference.
+        resolve_pending_calls(graph, infer=False)
 
 
 def _compute_cyclomatic_complexity(node) -> int:
@@ -192,6 +200,23 @@ def _visit(
         _visit_children(node, graph, module_v, class_v, source)
 
 
+def _decorators(node, source: bytes) -> list[str]:
+    """Decorator expressions of a def/class, without the ``@``, in source order.
+
+    Whitespace inside an expression is collapsed, so a decorator written
+    over several lines reads as one line.
+    """
+    parent = node.parent
+    if parent is None or parent.type != "decorated_definition":
+        return []
+    found = []
+    for child in parent.children:
+        if child.type == "decorator":
+            text = _text(child, source).strip()
+            found.append(" ".join(text[1:].split()) if text.startswith("@") else " ".join(text.split()))
+    return found
+
+
 def _body_line(node) -> int:
     """First line of a def/class body.
 
@@ -215,6 +240,7 @@ def _handle_class(
         "line": node.start_point[0] + 1,
         "end_line": node.end_point[0] + 1,
         "body_line": _body_line(node),
+        "decorators": _decorators(node, source),
     }
     class_docstring = _extract_docstring(node, source)
     if class_docstring is not None:
@@ -259,6 +285,7 @@ def _handle_function(
         "line": node.start_point[0] + 1,
         "end_line": node.end_point[0] + 1,
         "body_line": _body_line(node),
+        "decorators": _decorators(node, source),
         "source": _text(node, source),
         "complexity": _compute_cyclomatic_complexity(node),
     }

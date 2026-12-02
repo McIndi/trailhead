@@ -637,7 +637,91 @@ ORDER BY total_complexity DESC, m.path;
     ),
 )
 
-_QUERY_TEMPLATES = _QUERY_TEMPLATES + _COVERAGE_TEMPLATES
+# Decorators that change how a definition behaves but don't make it an
+# entry point that something outside the code calls.
+_HOUSEKEEPING_DECORATORS = (
+    "'property', 'staticmethod', 'classmethod', 'abstractmethod', "
+    "'abc.abstractmethod', 'cached_property', 'functools.cached_property', "
+    "'dataclass', 'dataclasses.dataclass', 'contextmanager', "
+    "'contextlib.contextmanager', 'asynccontextmanager', "
+    "'contextlib.asynccontextmanager', 'override', 'typing.override', "
+    "'overload', 'typing.overload', 'wraps', 'total_ordering', "
+    "'functools.total_ordering', 'unique', 'enum.unique', 'final', 'typing.final'"
+)
+
+_STRUCTURE_TEMPLATES: tuple[QueryTemplate, ...] = (
+    QueryTemplate(
+        name="entry_points",
+        category="architecture",
+        title="Entry Points (Decorated Definitions)",
+        description=(
+            "Functions and classes registered by a decorator (web routes, CLI commands, "
+            "plugin hooks, rules) or named in a pyproject.toml entry point, grouped by "
+            "decorator. Housekeeping decorators (property, staticmethod, dataclass, "
+            "functools.*) are left out. Python only. Test code is left out."
+        ),
+        sql=f"""
+WITH decorated AS (
+  SELECT
+    d.value AS decorator,
+    CASE WHEN instr(d.value, '(') > 0
+         THEN substr(d.value, 1, instr(d.value, '(') - 1)
+         ELSE d.value END AS decorator_name,
+    v.label, v.name, v.path, v.line, v.id AS vertex_id
+  FROM vertices v, json_each(json_extract(v.properties_json, '$.decorators')) d
+  WHERE v.label IN ('function', 'class')
+  UNION ALL
+  SELECT
+    c.value AS decorator, 'pyproject.toml' AS decorator_name,
+    v.label, v.name, v.path, v.line, v.id AS vertex_id
+  FROM vertices v, json_each(json_extract(v.properties_json, '$.config_references')) c
+  WHERE v.label IN ('function', 'class')
+)
+SELECT decorator_name, decorator, label, name, path, line, vertex_id
+FROM decorated
+WHERE decorator_name NOT IN ({_HOUSEKEEPING_DECORATORS})
+  AND decorator_name NOT LIKE 'functools.%'
+  AND decorator_name NOT LIKE '%.setter'
+  AND decorator_name NOT LIKE '%.getter'
+  AND decorator_name NOT LIKE '%.deleter'
+  {_NOT_TEST_PATH}
+ORDER BY decorator_name, path, line;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="possibly_dead_functions",
+        category="architecture",
+        title="Possibly Dead Functions",
+        description=(
+            "Python functions that nothing calls or references (no calls or references "
+            "edges in), not named in a pyproject.toml entry point, with no decorators, "
+            "that are not methods, dunders or migration upgrade/downgrade functions. "
+            "Check before deleting: code can still reach a function through getattr() "
+            "or a name built at run time. Test code is left out."
+        ),
+        sql=f"""
+SELECT
+  v.name, v.path, v.line,
+  COALESCE(json_extract(v.properties_json, '$.end_line'), v.line) - v.line + 1 AS lines,
+  v.complexity, v.id AS vertex_id
+FROM vertices v
+WHERE v.label = 'function'
+  AND v.path LIKE '%.py'
+  AND v.name NOT LIKE '!_!_%' ESCAPE '!'
+  AND COALESCE(json_array_length(json_extract(v.properties_json, '$.decorators')), 0) = 0
+  AND COALESCE(json_array_length(json_extract(v.properties_json, '$.config_references')), 0) = 0
+  -- Alembic and Django call a migration's upgrade()/downgrade() by convention.
+  AND NOT (replace(v.path, char(92), '/') LIKE '%/migrations/%'
+           AND v.name IN ('upgrade', 'downgrade'))
+  AND NOT EXISTS (SELECT 1 FROM edges e
+                  WHERE e.in_v_id = v.id AND e.label IN ('calls', 'references', 'has_method'))
+  {_NOT_TEST_PATH.replace("path", "v.path")}
+ORDER BY v.complexity DESC, lines DESC, v.path, v.line;
+""".strip(),
+    ),
+)
+
+_QUERY_TEMPLATES = _QUERY_TEMPLATES + _COVERAGE_TEMPLATES + _STRUCTURE_TEMPLATES
 
 
 def list_query_templates() -> list[dict[str, str]]:
