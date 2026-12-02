@@ -395,3 +395,23 @@ def test_json_export_works_with_conditional_definitions(tmp_path, capsys):
     assert main(["index", str(tmp_path), "--in-memory", "--output", "json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert not any(k.startswith("_") for v in data["vertices"] for k in v)
+
+
+@pytest.mark.parametrize("use_tomllib", [True, False])
+def test_commented_out_entry_points_do_not_count(project, tmp_path, monkeypatch, use_tomllib):
+    import builtins
+    if not use_tomllib:
+        real_import = builtins.__import__
+        def no_tomllib(name, *args, **kwargs):
+            if name == "tomllib":
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
+        monkeypatch.setattr(builtins, "__import__", no_tomllib)
+    graph = project({
+        "pyproject.toml": '[project.scripts]\ntool = "pkg.cli:entry"  # live\n# retired = "pkg.cli:retired"\n',
+        "pkg/__init__.py": "",
+        "pkg/cli.py": "def entry():\n    pass\n\n\ndef retired():\n    pass\n",
+    })
+    refs = {v.properties["name"]: v.properties.get("config_references") for v in graph.vertices("function")}
+    assert refs["entry"] == [str(tmp_path / "pyproject.toml")]
+    assert refs["retired"] is None
