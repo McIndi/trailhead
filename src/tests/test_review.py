@@ -140,3 +140,39 @@ def test_review_cli_outputs(repo, capsys, monkeypatch):
     assert "[no test found]" in capsys.readouterr().out
 
     assert main(["review", "--base", "nope"]) == 1
+
+
+def test_a_decorator_only_change_counts_for_its_function(repo):
+    core = repo / "pkg" / "core.py"
+    core.write_text(core.read_text().replace("def target(x):", "@cache(maxsize=1)\ndef target(x):"))
+    _git(repo, "commit", "-qam", "decorate")
+    _git(repo, "switch", "-q", "-c", "deco")
+    db = _index(repo)
+    core.write_text(core.read_text().replace("maxsize=1", "maxsize=2"))
+    _index(repo)
+    result = review(db, repo, "work")
+    assert [f.impact.name for f in result.functions] == ["target"]
+    assert [Path(p).name for p in result.test_files] == ["test_api.py"]
+
+
+def test_paths_with_spaces_and_non_ascii_characters(repo):
+    for name in ("space name.py", "naïve.py"):
+        path = repo / "pkg" / name
+        path.write_text("def thing():\n    return 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "odd names")
+    for name in ("space name.py", "naïve.py"):
+        path = repo / "pkg" / name
+        path.write_text("def thing():\n    return 2\n")
+    changed = changed_lines(repo, "HEAD")
+    for name in ("space name.py", "naïve.py"):
+        assert changed[str((repo / "pkg" / name).resolve())] == {2}
+
+
+def test_a_deleted_module_selects_its_callers_tests(repo):
+    db = _index(repo)                      # the index still has pkg/core.py
+    (repo / "pkg" / "core.py").unlink()
+    result = review(db, repo, "main")
+    assert [Path(p).name for p in result.deleted_files] == ["core.py"]
+    assert {f.impact.name for f in result.functions} == {"stable", "target", "lonely"}
+    assert [Path(p).name for p in result.test_files] == ["test_api.py"]
