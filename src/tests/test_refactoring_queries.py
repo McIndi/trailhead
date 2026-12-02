@@ -176,3 +176,35 @@ def test_a_leading_f_string_is_not_a_docstring(indexed):
         "d.py": 'def fourth():\n' + body,
     })
     assert sorted(r["name"] for r in _rows(db, "duplicate_function_bodies")) == ["fourth", "third"]
+
+
+@pytest.mark.parametrize("name,path,expected", [
+    ("test_save", "/p/tests/test_store.py", True),
+    ("helper", "/p/tests/test_store.py", False),
+    ("test_save", "/p/pkg/store.py", False),
+    ("TestTarget", "/p/core_test.go", True),
+    ("BenchmarkTarget", "/p/core_test.go", True),
+    ("helper", "/p/core_test.go", False),
+    ("testSave", "/p/tests/StoreTest.php", True),
+    ("savesTheRecord", "/p/src/test/StoreTest.java", True),
+    ("anonymous", "/p/tests/store.test.js", True),
+])
+def test_is_test_function_by_language(name, path, expected):
+    from trailhead.services.indexing.paths import is_test_function
+    assert is_test_function(name, path) is expected
+
+
+@pytest.mark.parametrize("path,expected", [
+    ("/p/web/store.test.js", True), ("/p/web/store.spec.ts", True),
+    ("/p/src/StoreTest.java", True), ("/p/src/StoreTests.cs", True),
+    ("/p/core_test.go", True), ("/p/pkg/store.py", False), ("/p/src/Testing.java", False),
+])
+def test_is_test_path_and_the_sql_filter_agree(path, expected, tmp_path):
+    import sqlite3
+    from trailhead.services.indexing.paths import is_test_path
+    from trailhead.services.indexing.query_templates import _NOT_TEST_PATH
+    assert is_test_path(path) is expected
+    with sqlite3.connect(tmp_path / "x.db") as conn:
+        kept = conn.execute(f"SELECT 1 FROM (SELECT ? AS path) WHERE 1 = 1 {_NOT_TEST_PATH}",
+                            (path,)).fetchone()
+    assert (kept is None) is expected
