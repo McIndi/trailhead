@@ -143,10 +143,6 @@ def run(args: argparse.Namespace) -> int:
         logger.error("--embed-model requires SQLite persistence; remove --dry-run.")
         return 1
 
-    if args.embed_model and not args.sqlite_db:
-        logger.error("--embed-model requires --sqlite-db.")
-        return 1
-
     if args.embed_model and not is_model_allowed(args.embed_model, allow_any=args.allow_any_model):
         logger.error(
             "Model '%s' is not in the allowlist. Allowed models: %s. "

@@ -824,15 +824,31 @@ class TestIndexCommandSqlite:
         assert rc == 0
         assert db.exists()
 
-    def test_index_command_embed_model_requires_sqlite_db(self, tmp_path):
+    def test_index_command_embed_model_uses_the_default_db(self, tmp_path, monkeypatch):
+        """--embed-model without --sqlite-db indexes into <dir>/.trailhead/db.sqlite."""
         from trailhead.cli import app as cli
 
         src = tmp_path / "src"
         src.mkdir()
         (src / "a.py").write_text("def hello():\n    pass\n")
+        used = {}
+
+        class FakeIndexer:
+            def __init__(self, *, root, db_path, model_name, cache_folder):
+                used.update(db_path=db_path, model_name=model_name)
+
+            def synchronize(self):
+                used["synchronized"] = True
+
+        monkeypatch.setattr("trailhead.cli.commands.index.LiveIndexer", FakeIndexer)
 
         rc = cli.main(["index", str(src), "--embed-model", "sentence-transformers/all-MiniLM-L6-v2"])
-        assert rc == 1
+        assert rc == 0
+        assert used == {
+            "db_path": src.resolve() / ".trailhead" / "db.sqlite",
+            "model_name": "sentence-transformers/all-MiniLM-L6-v2",
+            "synchronized": True,
+        }
 
     def test_index_command_embed_model_persists_vectors(self, tmp_path, monkeypatch):
         from trailhead.cli import app as cli
