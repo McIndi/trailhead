@@ -215,8 +215,9 @@ def _decorators(node, source: bytes) -> list[str]:
 
 def _body_hash(node, source: bytes) -> str | None:
     """A hash of a function's body that ignores comments, the docstring and
-    whitespace, so copies that differ only in those hash the same.  The
-    function's name and signature are not part of it."""
+    whitespace, so copies that differ only in those hash the same, but keeps
+    the syntax tree's shape.  The function's name and signature are not
+    part of it."""
     body = node.child_by_field_name("body")
     if body is None:
         return None
@@ -226,15 +227,23 @@ def _body_hash(node, source: bytes) -> str | None:
     if children and children[0].type == "expression_statement" \
             and children[0].child_count == 1 and children[0].children[0].type == "string":
         children = children[1:]
-    stack = list(reversed(children))
+    # Each syntax node contributes its type around its children, so the same
+    # tokens nested differently (a return inside vs after an if block) hash
+    # differently.  Comments and whitespace contribute nothing.
+    stack: list = [(n, False) for n in reversed(children)]
     while stack:
-        n = stack.pop()
+        n, closing = stack.pop()
+        if closing:
+            parts.append(">")
+            continue
         if n.type == "comment":
             continue
         if n.child_count == 0:
             parts.append(_text(n, source))
         else:
-            stack.extend(reversed(n.children))
+            parts.append(f"<{n.type}")
+            stack.append((n, True))
+            stack.extend((c, False) for c in reversed(n.children))
     if not parts:
         return None
     return hashlib.sha1(" ".join(parts).encode("utf-8")).hexdigest()
