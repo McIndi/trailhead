@@ -112,6 +112,7 @@ def run_review(args: argparse.Namespace) -> int:
             "base": result.base,
             "changed_files": [_rel(p, root) for p in result.changed_files],
             "stale_files": [_rel(p, root) for p in result.stale_files],
+            "deleted_files": [_rel(p, root) for p in result.deleted_files],
             "functions": rows,
             "test_files": [_rel(p, root) for p in result.test_files],
         }, indent=2))
@@ -148,6 +149,11 @@ def run_review(args: argparse.Namespace) -> int:
         print(f"  {r['name']}  {r['path']}:{r['line']}  changed {r['changed_lines']}  "
               f"complexity {r['complexity']}  coverage {_coverage(f)}  "
               f"callers {r['direct_callers']}/{r['all_callers']}  tests {r['tests']}{flag}")
+    if result.deleted_files:
+        print(f"Deleted files: {len(result.deleted_files)} "
+              f"(their functions are listed while the index still has them)")
+        for path in result.deleted_files:
+            print(f"  {_rel(path, root)}")
     tests_changed = [r for r in rows if r["is_test"]]
     if tests_changed:
         print(f"Changed test functions: {len(tests_changed)}")

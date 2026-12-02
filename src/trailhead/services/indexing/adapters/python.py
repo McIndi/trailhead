@@ -218,6 +218,13 @@ def _decorators(node, source: bytes) -> list[str]:
     return found
 
 
+def _first_line(node) -> int:
+    """The line a definition starts on, counting its decorators."""
+    parent = node.parent
+    start = parent if parent is not None and parent.type == "decorated_definition" else node
+    return start.start_point[0] + 1
+
+
 def _body_hash(node, source: bytes) -> str | None:
     """A hash of a function's body that ignores comments, the docstring and
     whitespace, so copies that differ only in those hash the same, but keeps
@@ -323,6 +330,7 @@ def _handle_function(
         "end_line": node.end_point[0] + 1,
         "body_line": _body_line(node),
         "decorators": _decorators(node, source),
+        "first_line": _first_line(node),
         "body_hash": _body_hash(node, source),
         "source": _text(node, source),
         "complexity": _compute_cyclomatic_complexity(node),
