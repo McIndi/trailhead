@@ -340,7 +340,7 @@ The two core tables are:
 | `label` | TEXT | `defines`, `has_method`, `imports`, `calls`, `references` |
 | `out_v_id` | TEXT | Source vertex id |
 | `in_v_id` | TEXT | Target vertex id |
-| `properties_json` | TEXT | `{"resolution": "exact"}` or `{"resolution": "inferred"}` on Python `calls` and `references` edges (see below); `{}` otherwise |
+| `properties_json` | TEXT | `{"resolution": "exact"}` or `{"resolution": "inferred"}` on `calls` edges and Python `references` edges (see below); `{}` otherwise |
 
 Edge labels and their meaning:
 
@@ -352,7 +352,9 @@ Edge labels and their meaning:
 | `calls` | Function → function it calls |
 | `references` | Function, class or module → function it uses as a value (Python) |
 
-For Python, `calls` edges are resolved the way Python resolves names: enclosing function scopes, then the module, then imports (absolute, relative, aliased, star imports and package re-exports); `self.`/`cls.` methods and `super()` through base classes; and `Class.method`. A call such as `mapping.get(...)` on a receiver whose type is unknown is linked only when exactly one method in the project has that name and the name is not a method of a builtin or common standard library type; production code is never linked to test code this way. Those edges have `{"resolution": "inferred"}`; all other Python call edges have `{"resolution": "exact"}`. Calls into builtins and third-party libraries get no edge. Other languages still link calls by name.
+For Python, `calls` edges are resolved the way Python resolves names: enclosing function scopes, then the module, then imports (absolute, relative, aliased, star imports and package re-exports); `self.`/`cls.` methods and `super()` through base classes; and `Class.method`. A call such as `mapping.get(...)` on a receiver whose type is unknown is linked only when exactly one method in the project has that name and the name is not a method of a builtin or common standard library type; production code is never linked to test code this way. Those edges have `{"resolution": "inferred"}`; all other Python call edges have `{"resolution": "exact"}`. Calls into builtins and third-party libraries get no edge.
+
+The other languages link calls by name, after every file is parsed. A function in the caller's own file wins: a bare call (`helper()`) is linked to each function of that name in the file, `"exact"` when there is one; a call on a receiver or a path (`obj.save()`, `Foo::new()`) only when the file has exactly one. Otherwise a call is linked to another file only when exactly one function of that name exists in the same language family (JavaScript with TypeScript, C with C++, each other language alone), and these edges are `"inferred"`. A call on a receiver is not linked to another file when its name is a common method name (`get`, `push`, `ToString` and the like), production code is never linked to test code this way, and a call is never linked to another language.
 
 Incremental re-indexing keeps the calls within the changed file; calls to and from other files come back on the next full `th index`.
 

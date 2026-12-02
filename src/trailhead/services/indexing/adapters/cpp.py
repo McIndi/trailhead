@@ -52,6 +52,10 @@ class CppAdapter(LanguageAdapter):
     extensions = frozenset({".cpp", ".cc", ".cxx", ".hpp", ".hxx", ".h++"})
 
     @classmethod
+    def call_family(cls) -> str:
+        return "c"
+
+    @classmethod
     def is_available(cls) -> bool:
         try:
             import tree_sitter_cpp  # noqa: F401

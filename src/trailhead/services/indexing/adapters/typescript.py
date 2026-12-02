@@ -75,6 +75,10 @@ class TypeScriptAdapter(LanguageAdapter):
     extensions = frozenset({".ts"})
 
     @classmethod
+    def call_family(cls) -> str:
+        return "javascript"
+
+    @classmethod
     def is_available(cls) -> bool:
         try:
             import tree_sitter_typescript  # noqa: F401
@@ -114,6 +118,10 @@ class TSXAdapter(LanguageAdapter):
     """Language adapter for TypeScript JSX (.tsx) files."""
 
     extensions = frozenset({".tsx"})
+
+    @classmethod
+    def call_family(cls) -> str:
+        return "javascript"
 
     @classmethod
     def is_available(cls) -> bool:

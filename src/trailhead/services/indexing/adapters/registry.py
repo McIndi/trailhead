@@ -6,6 +6,7 @@ from pathlib import Path
 
 from trailhead.services.indexing.graph import PropertyGraph, Vertex
 from trailhead.services.indexing.adapters.base import LanguageAdapter
+from trailhead.services.indexing.adapters.name_calls import resolve_name_calls
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ def finalize_file(graph: PropertyGraph) -> None:
             if id(adapter) not in seen:
                 seen.add(id(adapter))
                 adapter.finalize_incremental(graph)
+    resolve_name_calls(graph, infer=False)
 
 
 def finalize_graph(graph: PropertyGraph) -> None:
@@ -75,3 +77,4 @@ def finalize_graph(graph: PropertyGraph) -> None:
                 continue
             seen.add(marker)
             adapter.finalize(graph)
+    resolve_name_calls(graph)

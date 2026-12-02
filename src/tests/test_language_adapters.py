@@ -93,3 +93,99 @@ def test_html_reads_quoted_and_unquoted_attributes(tmp_path):
     externals = {v.properties["name"] for v in graph.vertices("external")}
     # The script with an id keeps its src.
     assert externals == {"css/site.css", "js/app.js", "js/boot.js"}
+
+
+# ── calls linked by name ───────────────────────────────────────────────────
+
+
+def _calls(graph):
+    return {
+        (e.out_v.properties["name"], e.in_v.properties["name"],
+         e.in_v.properties["path"].rsplit("/", 1)[-1], e.properties.get("resolution"))
+        for e in graph.edges("calls")
+    }
+
+
+@pytest.mark.parametrize("language", sorted(SOURCES))
+def test_a_call_within_the_file_is_exact(tmp_path, language):
+    module, name, source = SOURCES[language]
+    pytest.importorskip(module)
+    (tmp_path / name).write_text(source)
+    graph = index_directory(tmp_path)
+    assert ("entry", "helper", name, "exact") in _calls(graph)
+
+
+@pytest.fixture
+def js(tmp_path):
+    pytest.importorskip("tree_sitter_javascript")
+    return tmp_path
+
+
+def test_a_call_is_never_linked_to_another_language(js):
+    # MAST's JavaScript called `api.get()`; it was linked to a Python `get`.
+    (js / "users.py").write_text("def get(name):\n    return name\n\n\ndef rare_name():\n    return 1\n")
+    # z_app.js is parsed after users.py, so the Python functions are known.
+    (js / "z_app.js").write_text("function load() { api.get('x'); rare_name(); }\n")
+    assert _calls(index_directory(js)) == set()
+
+
+def test_a_call_to_a_file_parsed_later_is_linked(js):
+    # The files are parsed in name order: a.js before z.js.
+    (js / "a.js").write_text("function first() { return later(); }\n")
+    (js / "z.js").write_text("function later() { return 1; }\n")
+    assert _calls(index_directory(js)) == {("first", "later", "z.js", "inferred")}
+
+
+def test_javascript_and_typescript_call_each_other(js):
+    pytest.importorskip("tree_sitter_typescript")
+    (js / "app.ts").write_text("function main(): number { return util(); }\n")
+    (js / "util.js").write_text("function util() { return 1; }\n")
+    assert _calls(index_directory(js)) == {("main", "util", "util.js", "inferred")}
+
+
+def test_an_ambiguous_name_in_other_files_is_not_linked(js):
+    (js / "a.js").write_text("function save() { return 1; }\n")
+    (js / "b.js").write_text("function save() { return 2; }\n")
+    (js / "main.js").write_text("function main() { return save(); }\n")
+    assert _calls(index_directory(js)) == set()
+
+
+def test_the_own_file_wins_over_other_files(js):
+    (js / "a.js").write_text("function save() { return 1; }\n")
+    (js / "main.js").write_text("function save() { return 2; }\nfunction main() { return save(); }\n")
+    assert _calls(index_directory(js)) == {("main", "save", "main.js", "exact")}
+
+
+def test_a_method_call_with_a_common_name_is_not_linked_to_another_file(js):
+    (js / "store.js").write_text("class Store { get(k) { return k; } refreshAll() { return 1; } }\n")
+    (js / "main.js").write_text("function main(m) { m.get('x'); m.refreshAll(); }\n")
+    assert _calls(index_directory(js)) == {("main", "refreshAll", "store.js", "inferred")}
+
+
+def test_production_code_is_not_linked_to_test_code(js):
+    (js / "tests").mkdir()
+    (js / "tests" / "helpers.test.js").write_text("function makeFixture() { return 1; }\n")
+    (js / "app.js").write_text("function main() { return makeFixture(); }\n")
+    (js / "tests" / "app.test.js").write_text("function testMain() { return makeFixture(); }\n")
+    assert _calls(index_directory(js)) == {
+        ("testMain", "makeFixture", "helpers.test.js", "inferred")}
+
+
+def test_c_and_cpp_are_one_family(tmp_path):
+    pytest.importorskip("tree_sitter_c")
+    pytest.importorskip("tree_sitter_cpp")
+    (tmp_path / "util.c").write_text("int util(void) { return 1; }\n")
+    (tmp_path / "main.cpp").write_text("int main() { return util(); }\n")
+    assert _calls(index_directory(tmp_path)) == {("main", "util", "util.c", "inferred")}
+
+
+def test_reindexing_one_file_keeps_its_own_calls(js, tmp_path):
+    from trailhead.services.indexing.sqlite_store import load_graph, persist_graph, reindex_file
+
+    app = js / "app.js"
+    app.write_text("function helper() { return 1; }\nfunction main() { return helper(); }\n")
+    db = tmp_path / "db.sqlite"
+    persist_graph(index_directory(js), db)
+    app.write_text("function helper() { return 2; }\n\nfunction main() { return helper(); }\n")
+    reindex_file(db, app, initialize_vector_extension=False)
+    assert _calls(load_graph(db)) == {("main", "helper", "app.js", "exact")}
