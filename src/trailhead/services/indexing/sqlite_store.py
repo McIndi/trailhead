@@ -66,6 +66,61 @@ CREATE INDEX IF NOT EXISTS idx_edges_out_v ON edges(out_v_id);
 CREATE INDEX IF NOT EXISTS idx_edges_in_v ON edges(in_v_id);
 CREATE INDEX IF NOT EXISTS idx_vertex_embeddings_model ON vertex_embeddings(model_name);
 CREATE INDEX IF NOT EXISTS idx_indexed_files_mtime ON indexed_files(mtime_ns);
+
+-- Measured test coverage, one row per measurable line (see
+-- trailhead.services.indexing.coverage).  Keyed by path and line so it
+-- survives re-indexing; hits = 0 means the line was never executed.
+CREATE TABLE IF NOT EXISTS line_coverage (
+  path TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  hits INTEGER NOT NULL,
+  PRIMARY KEY (path, line)
+) WITHOUT ROWID;
+
+-- Every file the coverage report mentions, including files with no
+-- measurable lines (an empty __init__.py, for example).
+CREATE TABLE IF NOT EXISTS coverage_files (
+  path TEXT PRIMARY KEY
+) WITHOUT ROWID;
+
+-- Coverage of each function and class from body_line through end_line.
+-- Adapters set body_line where the first line must not count: in Python
+-- the def/class line runs when the module is imported, so it would make
+-- every function look partly covered.  Without body_line (other
+-- languages) the range starts at the first line, which may be the only
+-- executable one (``const f = x => x + 1``).  Nested definitions count
+-- toward their enclosing one.  measured = 0 means the file is not in the
+-- coverage report at all; coverage_pct is NULL when the range has no
+-- measurable lines.  Recreated on every schema run so it always matches
+-- this code.
+DROP VIEW IF EXISTS function_coverage;
+CREATE VIEW function_coverage AS
+SELECT
+  r.vertex_id, r.label, r.name, r.path, r.line, r.end_line, r.complexity,
+  r.measured, r.statements, r.covered,
+  CASE WHEN r.statements > 0
+       THEN ROUND(100.0 * r.covered / r.statements, 1) END AS coverage_pct
+FROM (
+  SELECT
+    f.*,
+    EXISTS (SELECT 1 FROM coverage_files c WHERE c.path = f.path) AS measured,
+    (SELECT COUNT(*) FROM line_coverage c
+      WHERE c.path = f.path AND c.line BETWEEN f.body_line AND f.end_line) AS statements,
+    (SELECT COUNT(*) FROM line_coverage c
+      WHERE c.path = f.path AND c.line BETWEEN f.body_line AND f.end_line AND c.hits > 0) AS covered
+  FROM (
+    SELECT
+      v.id AS vertex_id, v.label, v.name, v.path, v.line, v.complexity,
+      COALESCE(json_extract(v.properties_json, '$.body_line'), v.line) AS body_line,
+      COALESCE(
+        json_extract(v.properties_json, '$.end_line'),
+        v.line + LENGTH(COALESCE(json_extract(v.properties_json, '$.source'), ''))
+               - LENGTH(REPLACE(COALESCE(json_extract(v.properties_json, '$.source'), ''), CHAR(10), ''))
+      ) AS end_line
+    FROM vertices v
+    WHERE v.label IN ('function', 'class') AND v.line IS NOT NULL
+  ) f
+) r;
 """
 
 # Applied once to databases created before generated columns were added.

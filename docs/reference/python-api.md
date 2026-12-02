@@ -37,6 +37,12 @@ data/query APIs described in the [Extending](../guide/extending.md) and
 
 ::: trailhead.services.indexing.query.find_similar_vertices
 
+## Coverage
+
+::: trailhead.services.indexing.coverage.import_coverage
+
+::: trailhead.services.indexing.coverage.parse_report
+
 ## Embeddings
 
 ::: trailhead.services.embeddings.generate_embedding
