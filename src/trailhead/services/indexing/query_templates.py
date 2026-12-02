@@ -18,6 +18,78 @@ class QueryTemplate:
 # A symbol is considered "represented by tests" if either:
 # 1) a test file name appears to target the module (test_<module>.py or <module>_test.py), or
 # 2) a test function source string references the symbol name.
+# Paths that look like test code, for the templates.  Matches the
+# directory names and file name patterns used by is_test_path() in the
+# Python adapter.  Uses "!" as the LIKE escape so "_" is literal.
+# The file-name checks use the base name only (SQLite has no basename():
+# rtrim() strips the trailing non-slash characters, leaving the directory).
+_BASENAME = "replace(path, rtrim(path, replace(path, '/', '')), '')"
+_NOT_TEST_PATH = f"""
+  AND replace(path, char(92), '/') NOT LIKE '%/tests/%'
+  AND replace(path, char(92), '/') NOT LIKE '%/test/%'
+  AND replace(path, char(92), '/') NOT LIKE '%/testing/%'
+  AND replace(path, char(92), '/') NOT LIKE '%/testsuite/%'
+  AND {_BASENAME} NOT LIKE 'test!_%' ESCAPE '!'
+  AND {_BASENAME} NOT LIKE '%!_test.%' ESCAPE '!'
+  AND {_BASENAME} != 'conftest.py'
+  AND {_BASENAME} NOT LIKE '%.test.%'
+  AND {_BASENAME} NOT LIKE '%.spec.%'
+  AND NOT ({_BASENAME} GLOB '*Test.java' OR {_BASENAME} GLOB '*Tests.java'
+           OR {_BASENAME} GLOB '*Test.kt' OR {_BASENAME} GLOB '*Tests.kt'
+           OR {_BASENAME} GLOB '*Test.cs' OR {_BASENAME} GLOB '*Tests.cs'
+           OR {_BASENAME} GLOB '*Test.php' OR {_BASENAME} GLOB '*Tests.php')
+""".strip()
+
+# A test path, the opposite of _NOT_TEST_PATH.
+_IS_TEST_PATH = f"NOT (1 = 1 {_NOT_TEST_PATH})"
+
+# The functions that a test reaches: every function in a test file, then
+# whatever those call or reference, step by step (UNION drops repeats, so
+# cycles end). Calls that the index cannot follow (getattr(), dynamic
+# dispatch) are missed, so this is a heuristic.
+_REACHED_BY_TESTS = f"""
+reached(id) AS (
+  SELECT id FROM vertices WHERE label = 'function' AND {_IS_TEST_PATH}
+  UNION
+  -- CROSS JOIN keeps this order, so each step looks up the edges by
+  -- out_v_id; with the label index SQLite scans all of reached per edge.
+  SELECT e.in_v_id FROM reached r CROSS JOIN edges e ON e.out_v_id = r.id
+  WHERE e.label IN ('calls', 'references')
+),
+reached_paths AS (
+  SELECT DISTINCT f.path FROM vertices f JOIN reached r ON r.id = f.id
+),
+symbols AS (
+  SELECT
+    v.id AS vertex_id,
+    CASE
+      WHEN v.label = 'module' THEN 'module'
+      WHEN EXISTS (
+        SELECT 1 FROM edges e
+        WHERE e.label = 'has_method' AND e.in_v_id = v.id
+      ) THEN 'method'
+      ELSE 'function'
+    END AS symbol_kind,
+    json_extract(v.properties_json, '$.name') AS name,
+    v.path AS path,
+    json_extract(v.properties_json, '$.line') AS line,
+    json_extract(v.properties_json, '$.docstring') AS docstring,
+    json_extract(v.properties_json, '$.source') AS source,
+    CASE
+      WHEN v.label = 'function' THEN v.id IN (SELECT id FROM reached)
+      -- A module is represented when a test reaches one of its functions.
+      ELSE v.path IN (SELECT path FROM reached_paths)
+    END AS represented
+  FROM vertices v
+  WHERE v.label IN ('module', 'function')
+    AND v.path IS NOT NULL
+    -- The "functions" of HTML are elements with an id, not code.
+    AND lower(v.path) NOT LIKE '%.html' AND lower(v.path) NOT LIKE '%.htm'
+    {_NOT_TEST_PATH.replace("path", "v.path")}
+)
+""".strip()
+
+
 _QUERY_TEMPLATES: tuple[QueryTemplate, ...] = (
     QueryTemplate(
         name="function_complexity",
@@ -117,120 +189,29 @@ ORDER BY symbol_kind, path, line, name;
         category="testing",
         title="Symbols Not Represented by Tests",
         description=(
-            "Heuristic report for modules/functions/methods not represented by tests. "
-            "Matches by expected test file path or test function source containing symbol name. For measured data, import a coverage report with `th coverage import` and use the coverage templates."
+            'Modules, functions and methods that no test reaches through the call graph: not called or referenced, directly or not, from a function in a test file (a module counts when a test reaches one of its functions). Test code is left out. Heuristic: calls the index cannot follow, such as getattr() and dynamic dispatch, are missed. For measured data, import a coverage report with `th coverage import` and use the coverage templates.'
         ),
-        sql="""
-WITH symbols AS (
-  SELECT
-    v.id AS vertex_id,
-    CASE
-      WHEN v.label = 'module' THEN 'module'
-      WHEN EXISTS (
-        SELECT 1 FROM edges e
-        WHERE e.label = 'has_method' AND e.in_v_id = v.id
-      ) THEN 'method'
-      ELSE 'function'
-    END AS symbol_kind,
-    json_extract(v.properties_json, '$.name') AS name,
-    json_extract(v.properties_json, '$.path') AS path,
-    json_extract(v.properties_json, '$.line') AS line,
-    json_extract(v.properties_json, '$.docstring') AS docstring,
-    json_extract(v.properties_json, '$.source') AS source,
-    lower(json_extract(v.properties_json, '$.name')) AS lower_name
-  FROM vertices v
-  WHERE v.label IN ('module', 'function')
-    AND json_extract(v.properties_json, '$.path') NOT LIKE '%/tests/%'
-    AND json_extract(v.properties_json, '$.path') NOT LIKE '%\\tests\\%'
-),
-tests AS (
-  SELECT
-    v.id AS vertex_id,
-    v.label,
-    json_extract(v.properties_json, '$.name') AS name,
-    replace(json_extract(v.properties_json, '$.path'), '\\', '/') AS path,
-    lower(COALESCE(json_extract(v.properties_json, '$.source'), '')) AS source
-  FROM vertices v
-  WHERE json_extract(v.properties_json, '$.path') LIKE '%/tests/%'
-     OR json_extract(v.properties_json, '$.path') LIKE '%\\tests\\%'
-),
-matched AS (
-  SELECT DISTINCT s.vertex_id
-  FROM symbols s
-  JOIN tests t ON (
-    (
-      s.symbol_kind = 'module'
-      AND s.lower_name IS NOT NULL
-      AND s.lower_name != ''
-      AND (
-        t.path LIKE '%/test_' || s.lower_name || '.py'
-        OR t.path LIKE '%/' || s.lower_name || '_test.py'
-      )
-    )
-    OR (
-      t.label = 'function'
-      AND s.lower_name IS NOT NULL
-      AND s.lower_name != ''
-      AND t.source LIKE '%' || s.lower_name || '%'
-    )
-  )
-)
-SELECT s.symbol_kind, s.path, s.line, s.name, s.docstring, s.source, s.vertex_id
-FROM symbols s
-LEFT JOIN matched m ON m.vertex_id = s.vertex_id
-WHERE m.vertex_id IS NULL
-ORDER BY s.symbol_kind, s.path, s.line, s.name;
+        sql=f"""
+WITH RECURSIVE {_REACHED_BY_TESTS}
+SELECT symbol_kind, path, line, name, docstring, source, vertex_id
+FROM symbols
+WHERE NOT represented
+ORDER BY symbol_kind, path, line, name;
 """.strip(),
     ),
     QueryTemplate(
         name="test_coverage_ratio_by_file",
         category="testing",
         title="Test Coverage Ratio by File",
-        description="Heuristic representation ratio by source file based on naming and symbol mentions in tests. For measured data, import a coverage report with `th coverage import` and use the coverage templates.",
-        sql="""
-WITH symbols AS (
-  SELECT
-    v.id AS vertex_id,
-    json_extract(v.properties_json, '$.path') AS path,
-    lower(json_extract(v.properties_json, '$.name')) AS lower_name
-  FROM vertices v
-  WHERE v.label IN ('module', 'function')
-    AND json_extract(v.properties_json, '$.path') NOT LIKE '%/tests/%'
-    AND json_extract(v.properties_json, '$.path') NOT LIKE '%\\tests\\%'
-),
-tests AS (
-  SELECT
-    v.label,
-    replace(json_extract(v.properties_json, '$.path'), '\\', '/') AS path,
-    lower(COALESCE(json_extract(v.properties_json, '$.source'), '')) AS source
-  FROM vertices v
-  WHERE json_extract(v.properties_json, '$.path') LIKE '%/tests/%'
-     OR json_extract(v.properties_json, '$.path') LIKE '%\\tests\\%'
-),
-matched AS (
-  SELECT DISTINCT s.vertex_id
-  FROM symbols s
-  JOIN tests t ON (
-    (
-      t.path LIKE '%/test_' || s.lower_name || '.py'
-      OR t.path LIKE '%/' || s.lower_name || '_test.py'
-    )
-    OR (
-      t.label = 'function'
-      AND s.lower_name IS NOT NULL
-      AND s.lower_name != ''
-      AND t.source LIKE '%' || s.lower_name || '%'
-    )
-  )
-),
+        description=(
+            'Per source file, the share of its modules, functions and methods that a test reaches through the call graph, lowest first. Test code is left out. Heuristic: calls the index cannot follow, such as getattr() and dynamic dispatch, are missed. For measured data, import a coverage report with `th coverage import` and use the coverage templates.'
+        ),
+        sql=f"""
+WITH RECURSIVE {_REACHED_BY_TESTS},
 by_file AS (
-  SELECT
-    s.path,
-    COUNT(*) AS total_symbols,
-    SUM(CASE WHEN m.vertex_id IS NULL THEN 0 ELSE 1 END) AS represented_symbols
-  FROM symbols s
-  LEFT JOIN matched m ON m.vertex_id = s.vertex_id
-  GROUP BY s.path
+  SELECT path, COUNT(*) AS total_symbols, SUM(represented) AS represented_symbols
+  FROM symbols
+  GROUP BY path
 )
 SELECT
   path,
@@ -246,66 +227,22 @@ ORDER BY represented_pct ASC, missing_symbols DESC, path;
         name="largest_untested_symbols",
         category="testing",
         title="Largest Untested Symbols",
-        description="Heuristic list of unrepresented symbols ranked by source length. For measured data, import a coverage report with `th coverage import` and use the coverage templates.",
-        sql="""
-WITH symbols AS (
-  SELECT
-    v.id AS vertex_id,
-    CASE
-      WHEN v.label = 'module' THEN 'module'
-      WHEN EXISTS (
-        SELECT 1 FROM edges e
-        WHERE e.label = 'has_method' AND e.in_v_id = v.id
-      ) THEN 'method'
-      ELSE 'function'
-    END AS symbol_kind,
-    json_extract(v.properties_json, '$.name') AS name,
-    json_extract(v.properties_json, '$.path') AS path,
-    json_extract(v.properties_json, '$.line') AS line,
-    json_extract(v.properties_json, '$.source') AS source,
-    lower(json_extract(v.properties_json, '$.name')) AS lower_name
-  FROM vertices v
-  WHERE v.label IN ('module', 'function')
-    AND json_extract(v.properties_json, '$.path') NOT LIKE '%/tests/%'
-    AND json_extract(v.properties_json, '$.path') NOT LIKE '%\\tests\\%'
-),
-tests AS (
-  SELECT
-    v.label,
-    replace(json_extract(v.properties_json, '$.path'), '\\', '/') AS path,
-    lower(COALESCE(json_extract(v.properties_json, '$.source'), '')) AS source
-  FROM vertices v
-  WHERE json_extract(v.properties_json, '$.path') LIKE '%/tests/%'
-     OR json_extract(v.properties_json, '$.path') LIKE '%\\tests\\%'
-),
-matched AS (
-  SELECT DISTINCT s.vertex_id
-  FROM symbols s
-  JOIN tests t ON (
-    (
-      t.path LIKE '%/test_' || s.lower_name || '.py'
-      OR t.path LIKE '%/' || s.lower_name || '_test.py'
-    )
-    OR (
-      t.label = 'function'
-      AND s.lower_name IS NOT NULL
-      AND s.lower_name != ''
-      AND t.source LIKE '%' || s.lower_name || '%'
-    )
-  )
-)
+        description=(
+            'Modules, functions and methods that no test reaches through the call graph, largest source first. Test code is left out. Heuristic: calls the index cannot follow, such as getattr() and dynamic dispatch, are missed. For measured data, import a coverage report with `th coverage import` and use the coverage templates.'
+        ),
+        sql=f"""
+WITH RECURSIVE {_REACHED_BY_TESTS}
 SELECT
-  s.symbol_kind,
-  s.path,
-  s.line,
-  s.name,
-  LENGTH(COALESCE(s.source, '')) AS source_chars,
-  s.source,
-  s.vertex_id
-FROM symbols s
-LEFT JOIN matched m ON m.vertex_id = s.vertex_id
-WHERE m.vertex_id IS NULL
-ORDER BY source_chars DESC, s.symbol_kind, s.path, s.line, s.name;
+  symbol_kind,
+  path,
+  line,
+  name,
+  LENGTH(COALESCE(source, '')) AS source_chars,
+  source,
+  vertex_id
+FROM symbols
+WHERE NOT represented
+ORDER BY source_chars DESC, symbol_kind, path, line, name;
 """.strip(),
     ),
     QueryTemplate(
@@ -449,50 +386,76 @@ ORDER BY e.label, e.id;
         name="most_called_functions",
         category="calls",
         title="Most Called Functions",
-        description="Functions sorted by how many distinct callers call them (inbound call degree).",
-        sql="""
+        description=(
+            "Functions sorted by how many distinct functions of production code call them "
+            "(inbound call degree), with how many test functions call them too. Test code is left out."
+        ),
+        sql=f"""
+WITH callers AS (
+  SELECT
+    e.in_v_id AS v_id,
+    COUNT(DISTINCT CASE WHEN {_IS_TEST_PATH.replace("path", "c.path")} THEN NULL ELSE c.id END) AS caller_count,
+    COUNT(DISTINCT CASE WHEN {_IS_TEST_PATH.replace("path", "c.path")} THEN c.id END) AS test_caller_count
+  FROM edges e
+  JOIN vertices c ON c.id = e.out_v_id
+  WHERE e.label = 'calls'
+  GROUP BY e.in_v_id
+)
 SELECT
   json_extract(v.properties_json, '$.name') AS name,
-  json_extract(v.properties_json, '$.path') AS path,
+  v.path AS path,
   json_extract(v.properties_json, '$.line') AS line,
-  COUNT(DISTINCT e.out_v_id) AS caller_count,
+  k.caller_count,
+  k.test_caller_count,
   v.id AS vertex_id
 FROM vertices v
-JOIN edges e ON e.in_v_id = v.id AND e.label = 'calls'
+JOIN callers k ON k.v_id = v.id
 WHERE v.label = 'function'
-GROUP BY v.id
-ORDER BY caller_count DESC, name;
+  AND k.caller_count > 0
+  {_NOT_TEST_PATH.replace("path", "v.path")}
+ORDER BY k.caller_count DESC, name;
 """.strip(),
     ),
     QueryTemplate(
         name="call_graph_hubs",
         category="calls",
         title="Call Graph Hubs",
-        description="Functions with high combined inbound + outbound call degree — likely orchestrators or utilities.",
-        sql="""
-WITH outbound AS (
-  SELECT out_v_id AS v_id, COUNT(DISTINCT in_v_id) AS calls_out
-  FROM edges WHERE label = 'calls'
-  GROUP BY out_v_id
+        description=(
+            "Functions with high combined inbound + outbound call degree — likely orchestrators "
+            "or utilities. Only calls between functions of production code count. Test code is left out."
+        ),
+        sql=f"""
+WITH production AS (
+  SELECT id FROM vertices v
+  WHERE v.label = 'function'
+  {_NOT_TEST_PATH.replace("path", "v.path")}
+),
+calls AS (
+  SELECT DISTINCT e.out_v_id, e.in_v_id
+  FROM edges e
+  JOIN production a ON a.id = e.out_v_id
+  JOIN production b ON b.id = e.in_v_id
+  WHERE e.label = 'calls'
+),
+outbound AS (
+  SELECT out_v_id AS v_id, COUNT(*) AS calls_out FROM calls GROUP BY out_v_id
 ),
 inbound AS (
-  SELECT in_v_id AS v_id, COUNT(DISTINCT out_v_id) AS calls_in
-  FROM edges WHERE label = 'calls'
-  GROUP BY in_v_id
+  SELECT in_v_id AS v_id, COUNT(*) AS calls_in FROM calls GROUP BY in_v_id
 )
 SELECT
   json_extract(v.properties_json, '$.name') AS name,
-  json_extract(v.properties_json, '$.path') AS path,
+  v.path AS path,
   json_extract(v.properties_json, '$.line') AS line,
   COALESCE(o.calls_out, 0) AS calls_out,
   COALESCE(i.calls_in, 0) AS calls_in,
   COALESCE(o.calls_out, 0) + COALESCE(i.calls_in, 0) AS degree,
   v.id AS vertex_id
-FROM vertices v
+FROM production p
+JOIN vertices v ON v.id = p.id
 LEFT JOIN outbound o ON o.v_id = v.id
 LEFT JOIN inbound i ON i.v_id = v.id
-WHERE v.label = 'function'
-  AND (COALESCE(o.calls_out, 0) + COALESCE(i.calls_in, 0)) > 0
+WHERE (COALESCE(o.calls_out, 0) + COALESCE(i.calls_in, 0)) > 0
 ORDER BY degree DESC, name;
 """.strip(),
     ),
@@ -532,27 +495,6 @@ ORDER BY symbol_kind, path, line, name;
     ),
 )
 
-# Paths that look like test code, for the coverage templates.  Matches the
-# directory names and file name patterns used by is_test_path() in the
-# Python adapter.  Uses "!" as the LIKE escape so "_" is literal.
-# The file-name checks use the base name only (SQLite has no basename():
-# rtrim() strips the trailing non-slash characters, leaving the directory).
-_BASENAME = "replace(path, rtrim(path, replace(path, '/', '')), '')"
-_NOT_TEST_PATH = f"""
-  AND replace(path, char(92), '/') NOT LIKE '%/tests/%'
-  AND replace(path, char(92), '/') NOT LIKE '%/test/%'
-  AND replace(path, char(92), '/') NOT LIKE '%/testing/%'
-  AND replace(path, char(92), '/') NOT LIKE '%/testsuite/%'
-  AND {_BASENAME} NOT LIKE 'test!_%' ESCAPE '!'
-  AND {_BASENAME} NOT LIKE '%!_test.%' ESCAPE '!'
-  AND {_BASENAME} != 'conftest.py'
-  AND {_BASENAME} NOT LIKE '%.test.%'
-  AND {_BASENAME} NOT LIKE '%.spec.%'
-  AND NOT ({_BASENAME} GLOB '*Test.java' OR {_BASENAME} GLOB '*Tests.java'
-           OR {_BASENAME} GLOB '*Test.kt' OR {_BASENAME} GLOB '*Tests.kt'
-           OR {_BASENAME} GLOB '*Test.cs' OR {_BASENAME} GLOB '*Tests.cs'
-           OR {_BASENAME} GLOB '*Test.php' OR {_BASENAME} GLOB '*Tests.php')
-""".strip()
 
 _COVERAGE_TEMPLATES: tuple[QueryTemplate, ...] = (
     QueryTemplate(
@@ -625,9 +567,16 @@ ORDER BY coverage_pct IS NULL, coverage_pct ASC, f.statements DESC, f.path;
         title="Files Missing from the Coverage Report",
         description=(
             "Indexed source files that the coverage report does not mention at all "
-            "(never imported by the test run), by total complexity. Test code is left out."
+            "(never imported by the test run), by total complexity. Only files with an "
+            "extension that the report has (a Python report says nothing of JavaScript). "
+            "Test code is left out."
         ),
         sql=f"""
+WITH measured_extensions AS (
+  -- The text after the last dot of each file of the report.
+  SELECT DISTINCT lower(replace(path, rtrim(path, replace(path, '.', '')), '')) AS extension
+  FROM coverage_files
+)
 SELECT
   m.path,
   (SELECT COUNT(*) FROM vertices f
@@ -637,6 +586,8 @@ SELECT
 FROM vertices m
 WHERE m.label = 'module'
   AND NOT EXISTS (SELECT 1 FROM coverage_files c WHERE c.path = m.path)
+  AND lower(replace(m.path, rtrim(m.path, replace(m.path, '.', '')), ''))
+      IN (SELECT extension FROM measured_extensions)
   {_NOT_TEST_PATH.replace("path", "m.path")}
 ORDER BY total_complexity DESC, m.path;
 """.strip(),
@@ -727,6 +678,41 @@ ORDER BY v.complexity DESC, lines DESC, v.path, v.line;
     ),
 )
 
+# The strongly connected components of exact calls and references between
+# files of production code: `components` maps each file in a cycle to the
+# smallest path of its component.
+_FILE_CYCLES = f"""
+file_edges(src, dst) AS (
+  SELECT DISTINCT a.path, b.path
+  FROM edges e
+  JOIN vertices a ON a.id = e.out_v_id
+  JOIN vertices b ON b.id = e.in_v_id
+  WHERE e.label IN ('calls', 'references')
+    AND COALESCE(json_extract(e.properties_json, '$.resolution'), 'exact') = 'exact'
+    AND a.path != '' AND b.path != '' AND a.path != b.path
+    {_NOT_TEST_PATH.replace("path", "a.path")}
+    {_NOT_TEST_PATH.replace("path", "b.path")}
+),
+reach(src, dst) AS (
+  SELECT src, dst FROM file_edges
+  UNION
+  SELECT r.src, f.dst FROM reach r JOIN file_edges f ON f.src = r.dst
+),
+members(path) AS (
+  SELECT src FROM reach WHERE src = dst
+),
+components AS (
+  SELECT
+    m.path,
+    (SELECT MIN(r.dst) FROM reach r
+      WHERE r.src = m.path
+        AND EXISTS (SELECT 1 FROM reach back WHERE back.src = r.dst AND back.dst = m.path)
+    ) AS component
+  FROM members m
+)
+""".strip()
+
+
 _REFACTORING_TEMPLATES: tuple[QueryTemplate, ...] = (
     QueryTemplate(
         name="duplicate_function_bodies",
@@ -767,7 +753,7 @@ ORDER BY g.copies * g.lines DESC, b.body_hash, b.path, b.line;
         description=(
             "Functions of 60 or more lines or complexity 15 or more, ranked by "
             "lines/40 + complexity/10 + distinct callees/15. Candidates for splitting. "
-            "Test code is left out."
+            "Migration upgrade()/downgrade() functions and test code are left out."
         ),
         sql=f"""
 WITH sized AS (
@@ -782,6 +768,9 @@ WITH sized AS (
   FROM vertices v
   WHERE v.label = 'function'
     {_NOT_TEST_PATH.replace("path", "v.path")}
+    -- A migration is long and straight by nature.
+    AND NOT (replace(v.path, char(92), '/') LIKE '%/migrations/%'
+             AND v.name IN ('upgrade', 'downgrade'))
 )
 SELECT
   name, path, line, lines, complexity, callees,
@@ -804,39 +793,48 @@ ORDER BY score DESC, path, line;
         ),
         sql=f"""
 WITH RECURSIVE
-file_edges(src, dst) AS (
-  SELECT DISTINCT a.path, b.path
-  FROM edges e
-  JOIN vertices a ON a.id = e.out_v_id
-  JOIN vertices b ON b.id = e.in_v_id
-  WHERE e.label IN ('calls', 'references')
-    AND COALESCE(json_extract(e.properties_json, '$.resolution'), 'exact') = 'exact'
-    AND a.path != '' AND b.path != '' AND a.path != b.path
-    {_NOT_TEST_PATH.replace("path", "a.path")}
-    {_NOT_TEST_PATH.replace("path", "b.path")}
-),
-reach(src, dst) AS (
-  SELECT src, dst FROM file_edges
-  UNION
-  SELECT r.src, f.dst FROM reach r JOIN file_edges f ON f.src = r.dst
-),
-members(path) AS (
-  SELECT src FROM reach WHERE src = dst
-),
-components AS (
-  SELECT
-    m.path,
-    (SELECT MIN(r.dst) FROM reach r
-      WHERE r.src = m.path
-        AND EXISTS (SELECT 1 FROM reach back WHERE back.src = r.dst AND back.dst = m.path)
-    ) AS component
-  FROM members m
-)
+{_FILE_CYCLES}
 SELECT
   (SELECT COUNT(*) FROM components c2 WHERE c2.component = c.component) AS files,
   c.component, c.path
 FROM components c
 ORDER BY files DESC, c.component, c.path;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="module_cycle_links",
+        category="refactoring",
+        title="Module Cycle Links",
+        description=(
+            "The links between files that make up each cycle of module_call_cycles: "
+            "for each pair of files in one cycle, how many exact calls and references "
+            "go from one to the other and to which functions. A link with few calls "
+            "is the cheapest place to break the cycle. Test code is left out."
+        ),
+        sql=f"""
+WITH RECURSIVE
+{_FILE_CYCLES},
+sizes AS (
+  SELECT component, COUNT(*) AS files FROM components GROUP BY component
+)
+SELECT
+  z.files,
+  ca.component,
+  a.path AS from_path,
+  b.path AS to_path,
+  COUNT(*) AS links,
+  group_concat(DISTINCT b.name) AS functions
+FROM edges e
+JOIN vertices a ON a.id = e.out_v_id
+JOIN vertices b ON b.id = e.in_v_id
+JOIN components ca ON ca.path = a.path
+JOIN components cb ON cb.path = b.path AND cb.component = ca.component
+JOIN sizes z ON z.component = ca.component
+WHERE e.label IN ('calls', 'references')
+  AND COALESCE(json_extract(e.properties_json, '$.resolution'), 'exact') = 'exact'
+  AND a.path != b.path
+GROUP BY ca.component, a.path, b.path
+ORDER BY z.files DESC, ca.component, links ASC, from_path, to_path;
 """.strip(),
     ),
 )

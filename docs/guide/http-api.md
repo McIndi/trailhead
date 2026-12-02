@@ -154,11 +154,11 @@ Templates are pre-built SQL queries runnable without writing any SQL. Categories
 | Category | Templates |
 |----------|-----------|
 | `quality` | `function_complexity`, `missing_docstrings`, `undocumented_public_api`, `todo_fixme_inventory` |
-| `testing` | `symbols_not_represented_by_tests`, `test_coverage_ratio_by_file`, `largest_untested_symbols` (name matching only, no measurement) |
+| `testing` | `symbols_not_represented_by_tests`, `test_coverage_ratio_by_file`, `largest_untested_symbols` (reached from a test through the call graph; no measurement) |
 | `coverage` | `coverage_risk_hotspots`, `uncovered_functions`, `coverage_by_file`, `unmeasured_files` (measured; need `th coverage import`) |
 | `architecture` | `duplicate_symbol_names`, `dependency_hotspots`, `external_dependency_pressure`, `entry_points`, `possibly_dead_functions` |
 | `calls` | `most_called_functions`, `call_graph_hubs` |
-| `refactoring` | `duplicate_function_bodies`, `oversized_functions`, `module_call_cycles` |
+| `refactoring` | `duplicate_function_bodies`, `oversized_functions`, `module_call_cycles`, `module_cycle_links` |
 | `history` | `file_hotspots`, `function_hotspots` (need `th churn import`) |
 | `data_health` | `missing_source_for_functions`, `orphan_edges` |
 
