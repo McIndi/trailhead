@@ -14,6 +14,17 @@ title: Installation
 pip install trailhead
 ```
 
+### PyTorch: CPU or GPU
+
+Embeddings use sentence-transformers, which needs PyTorch. On Linux, `pip install trailhead` pulls the CUDA build of PyTorch with its NVIDIA libraries, several gigabytes. trailhead's embedding model runs well on a CPU, so unless you want GPU embeddings, install the CPU build of PyTorch first; it is a fraction of the size:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install trailhead
+```
+
+With uv: `uv pip install torch --index-url https://download.pytorch.org/whl/cpu`, then install trailhead. On Windows and macOS the default PyTorch wheels have no CUDA libraries, so this step isn't needed there.
+
 ### Language support
 
 Python is supported out of the box. Additional languages are installed as
@@ -79,3 +90,5 @@ python -m venv .venv
 source .venv/bin/activate  # Windows: .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
 ```
+
+On Linux, install the CPU build of PyTorch first unless you want GPU embeddings (see [PyTorch: CPU or GPU](#pytorch-cpu-or-gpu)).
