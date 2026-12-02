@@ -260,3 +260,15 @@ def test_tests_only_paths_are_relative_to_the_current_directory(repo, capsys, mo
     monkeypatch.chdir(repo / "pkg")
     assert main(["review", "--tests-only"]) == 0
     assert capsys.readouterr().out.split() == [str(Path("..") / "tests" / "test_api.py")]
+
+
+def test_added_lines_that_look_like_headers_and_mnemonic_prefixes(repo):
+    core = repo / "pkg" / "core.py"
+    core.write_text(core.read_text()
+                    .replace("def stable():\n    return 1",
+                             'def stable():\n    text = """\n++ payload\n-- gone\n"""\n    return 1')
+                    .replace("return 3", "return 33"))
+    _git(repo, "config", "diff.mnemonicPrefix", "true")
+    db = _index(repo)
+    names = {f.impact.name for f in review(db, repo, "main").functions}
+    assert names == {"stable", "lonely"}

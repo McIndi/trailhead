@@ -70,8 +70,24 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
     current: set[int] | None = None
     current_removed: set[int] | None = None
     deleted = False
+    # Explicit prefixes: diff.mnemonicPrefix or diff.noprefix in a user's
+    # config would otherwise change the a/ and b/ that _header_path strips.
+    pending_old = pending_new = 0  # lines of the current hunk still to read
     for line in run_git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
-                     "--no-renames", merge_base).splitlines():
+                     "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
+                     merge_base).splitlines():
+        if pending_old or pending_new:
+            # Inside a hunk, lines are its payload even when they look like
+            # headers: an added "++ x" line reads "+++ x".
+            if line.startswith("-") and pending_old:
+                pending_old -= 1
+                if anchor is not None and line[1:].strip():
+                    path_key, at = anchor
+                    anchors.setdefault(path_key, {}).setdefault(at, line[1:])
+                    anchor = None
+            elif line.startswith("+") and pending_new:
+                pending_new -= 1
+            continue  # "\\ No newline at end of file" and the like
         if line.startswith("--- "):
             old_path = _header_path(line[4:])
         elif line.startswith("+++ "):
@@ -83,19 +99,17 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
             current = changed.setdefault(str((root / name).resolve()), set()) if name else None
             current_removed = (removed.setdefault(str((root / name).resolve()), set())
                                if name and not deleted else None)
-        elif line.startswith("-") and anchor is not None and line[1:].strip():
-            path_key, at = anchor
-            anchors.setdefault(path_key, {}).setdefault(at, line[1:])
-            anchor = None
         elif line.startswith("@@") and current is not None:
             anchor = None
             match = _HUNK.match(line)
             if match:
                 old_start, old_count = int(match.group(1)), int(match.group(2) or 1)
+                new_count = int(match.group(4) or 1)
+                pending_old, pending_new = old_count, new_count
                 if deleted:
                     start, count = old_start, old_count
                 else:
-                    start, count = int(match.group(3)), int(match.group(4) or 1)
+                    start, count = int(match.group(3)), new_count
                     if current_removed is not None and old_count:
                         current_removed.update(range(old_start, old_start + old_count))
                 current.update(range(start, start + count) if count else [max(start, 1)])

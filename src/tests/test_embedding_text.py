@@ -82,3 +82,12 @@ def test_only_the_real_docstring_is_removed_from_the_source():
     text = _vertex_text(v)
     assert "SELECT id, name FROM accounts" in text
     assert text.count("Fetch accounts.") == 1      # from the docstring line, not the code
+
+
+def test_code_sharing_the_docstrings_line_is_kept():
+    graph = PropertyGraph()
+    source = ('def fetch(conn):\n'
+              '    "Fetch accounts."; return conn.execute("SELECT id FROM accounts")\n')
+    v = graph.add_vertex("function", name="fetch", path="/p/db.py", line=1,
+                         docstring="Fetch accounts.", source=source)
+    assert 'conn.execute("SELECT id FROM accounts")' in _vertex_text(v)
