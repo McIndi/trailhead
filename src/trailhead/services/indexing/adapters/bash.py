@@ -10,6 +10,7 @@ Vertex labels produced
 Edge labels produced
 ────────────────────
     defines – module → function
+    calls   – function → function it runs as a command (linked by name)
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from pathlib import Path
 from trailhead.services.indexing.graph import PropertyGraph, Vertex
 from trailhead.services.indexing.adapters.base import (
     LanguageAdapter,
+    _collect_calls_ts,
     _complexity,
     _node_text,
 )
@@ -61,7 +63,18 @@ class BashAdapter(LanguageAdapter):
 
         module_v = graph.add_vertex("module", name=path.stem, path=str(path))
         _visit(tree.root_node, graph, module_v, source)
+        _collect_calls_ts(
+            tree.root_node, graph, module_v, source,
+            func_node_types=frozenset({"function_definition"}),
+            call_node_types=frozenset({"command"}),
+            get_callee_name=_command_name,
+        )
         return module_v
+
+
+def _command_name(command_node, src: bytes) -> str | None:
+    name_node = command_node.child_by_field_name("name")
+    return _node_text(name_node, src).strip() or None if name_node is not None else None
 
 
 # ── AST visitors ──────────────────────────────────────────────────────────────

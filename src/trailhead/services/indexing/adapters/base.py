@@ -62,15 +62,15 @@ def _collect_calls_ts(
     call_node_types: frozenset[str],
     get_callee_name: Callable,
 ) -> None:
-    """Generic call-edge collector for tree-sitter adapters.
+    """Generic call collector for tree-sitter adapters.
 
     Walks *tree_root* tracking the innermost enclosing function vertex
     (looked up by file path + start line).  For every node whose type is in
     *call_node_types* found inside a function body, calls
     *get_callee_name(call_node, source)* to extract a bare function/method
-    name, then resolves it against all function vertices in *graph* (same-file
-    preferred) and adds a ``calls`` edge.  Duplicate (caller, callee) pairs are
-    deduplicated.
+    name and records the call on the enclosing function.  The calls become
+    ``calls`` edges once every file is parsed
+    (:func:`~trailhead.services.indexing.adapters.name_calls.resolve_name_calls`).
 
     Args:
         func_node_types: Tree-sitter node types that introduce a new function
@@ -80,53 +80,26 @@ def _collect_calls_ts(
         get_callee_name: ``(call_node, source) -> str | None`` — extracts the
             bare callee name from a call node.  Return ``None`` to skip.
     """
+    from trailhead.services.indexing.adapters.name_calls import is_qualified_call, record_call
+
     file_path = module_v.properties["path"]
-    all_funcs = graph.vertices("function")
-
-    local_by_name: dict[str, Vertex] = {}
-    global_by_name: dict[str, Vertex] = {}
-    for v in all_funcs:
-        name = v.properties.get("name", "")
-        if not name:
-            continue
-        if v.properties.get("path") == file_path:
-            local_by_name[name] = v
-        else:
-            global_by_name.setdefault(name, v)
-
-    caller_by_loc: dict[tuple[str, int], Vertex] = {
-        (v.properties["path"], v.properties["line"]): v
-        for v in all_funcs
-        if "path" in v.properties and "line" in v.properties
+    caller_by_line: dict[int, Vertex] = {
+        v.properties["line"]: v
+        for v in graph.vertices("function")
+        if v.properties.get("path") == file_path and "line" in v.properties
     }
-
-    seen_edges: set[tuple[str, str]] = set()
-
-    def _resolve(name: str) -> Vertex | None:
-        return local_by_name.get(name) or global_by_name.get(name)
 
     def _walk(node, caller_v: Vertex | None) -> None:
         t = node.type
         if t in func_node_types:
-            line = node.start_point[0] + 1
-            caller_v = caller_by_loc.get((file_path, line), caller_v)
-            for child in node.children:
-                _walk(child, caller_v)
+            caller_v = caller_by_line.get(node.start_point[0] + 1, caller_v)
         elif t in call_node_types and caller_v is not None:
             name = get_callee_name(node, source)
             if name:
-                callee_v = _resolve(name)
-                if callee_v and callee_v.id != caller_v.id:
-                    key = (caller_v.id, callee_v.id)
-                    if key not in seen_edges:
-                        seen_edges.add(key)
-                        graph.add_edge("calls", caller_v, callee_v)
-            # Recurse so nested calls (e.g. f(g(x))) are also captured.
-            for child in node.children:
-                _walk(child, caller_v)
-        else:
-            for child in node.children:
-                _walk(child, caller_v)
+                record_call(caller_v, name, is_qualified_call(node))
+        # Recurse so nested calls (e.g. f(g(x))) are also captured.
+        for child in node.children:
+            _walk(child, caller_v)
 
     _walk(tree_root, None)
 
@@ -171,6 +144,15 @@ class LanguageAdapter(ABC):
     def parse(self, path: Path, graph: PropertyGraph) -> Vertex:
         """Parse *path*, populate *graph*, and return the module vertex."""
         ...
+
+    @classmethod
+    def call_family(cls) -> str:
+        """Return the family of languages whose functions may call each other.
+
+        Calls linked by name (:mod:`.name_calls`) stay within a family.
+        The default is the adapter's own language.
+        """
+        return cls.__name__
 
     def finalize(self, graph: PropertyGraph) -> None:
         """Finalize graph-level relationships after all files are parsed.

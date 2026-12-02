@@ -59,6 +59,10 @@ class JavaScriptAdapter(LanguageAdapter):
     extensions = frozenset({".js", ".mjs", ".cjs"})
 
     @classmethod
+    def call_family(cls) -> str:
+        return "javascript"
+
+    @classmethod
     def is_available(cls) -> bool:
         try:
             import tree_sitter_javascript  # noqa: F401

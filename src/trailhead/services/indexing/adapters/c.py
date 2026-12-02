@@ -50,6 +50,10 @@ class CAdapter(LanguageAdapter):
     extensions = frozenset({".c", ".h"})
 
     @classmethod
+    def call_family(cls) -> str:
+        return "c"
+
+    @classmethod
     def is_available(cls) -> bool:
         try:
             import tree_sitter_c  # noqa: F401
