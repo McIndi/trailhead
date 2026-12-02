@@ -16,7 +16,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from trailhead.services.indexing.git import GitError, repository_root, run_git
+from trailhead.services.indexing.git import GitError, repository_root, run_git, unquote_path
 from trailhead.services.indexing.sqlite_store import SCHEMA_SQL, _run_migrations
 
 META_SINCE = "churn_since"
@@ -73,7 +73,7 @@ def read_churn(root: Path, since: str | None, *,
         commits += 1
         _, author, timestamp = header
         for added, deleted, name in changes:
-            churn = files.setdefault(str((root / name).resolve()), FileChurn())
+            churn = files.setdefault(str((root / unquote_path(name)).resolve()), FileChurn())
             churn.commits += 1
             churn.added += int(added) if added.isdigit() else 0      # "-" for binary files
             churn.deleted += int(deleted) if deleted.isdigit() else 0

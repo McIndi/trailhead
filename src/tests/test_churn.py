@@ -100,3 +100,15 @@ def test_not_a_repository(tmp_path):
     with pytest.raises(GitError):
         read_churn(tmp_path, None)
     assert main(["churn", "import", "--root", str(tmp_path)]) == 1
+
+
+def test_names_git_quotes_are_decoded(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    names = ['quote"name.py', "back\\slash.py", "naïve.py", "space name.py"]
+    for name in names:
+        (root / name).write_text("x = 1\n")
+    _commit(root, "odd names")
+    _, _, files = read_churn(root, None)
+    assert {Path(p).name for p in files} == set(names)

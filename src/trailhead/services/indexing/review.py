@@ -7,13 +7,12 @@ that reach it and its measured coverage (see :mod:`.impact`).
 """
 from __future__ import annotations
 
-import codecs
 import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from trailhead.services.indexing.git import GitError, repository_root, run_git
+from trailhead.services.indexing.git import GitError, repository_root, run_git, unquote_path
 from trailhead.services.indexing.impact import Impact, impact_of
 from trailhead.services.indexing.paths import is_test_path
 
@@ -33,8 +32,7 @@ def _header_path(raw: str) -> str | None:
     raw = raw.rstrip("\n").removesuffix("\t")
     if raw == "/dev/null":
         return None
-    if raw.startswith('"') and raw.endswith('"'):
-        raw = codecs.escape_decode(raw[1:-1].encode("utf-8"))[0].decode("utf-8", "surrogateescape")
+    raw = unquote_path(raw)
     return raw[2:] if raw[:2] in ("a/", "b/") else raw
 
 
