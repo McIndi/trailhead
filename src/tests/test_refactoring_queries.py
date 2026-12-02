@@ -158,3 +158,10 @@ def test_impact_cli(indexed, capsys):
     assert "callers: 3 direct" in out and "tests that reach it: 2 in 1 files" in out
 
     assert main(["impact", "missing", "--sqlite-db", str(db)]) == 1
+
+
+def test_same_tokens_nested_differently_are_not_duplicates(indexed):
+    inside = "def inside(x):\n    result = 0\n    if x:\n        result = 1\n        return result\n    pass\n"
+    after = "def after(x):\n    result = 0\n    if x:\n        result = 1\n    return result\n    pass\n"
+    db = indexed({"a.py": inside, "b.py": after})
+    assert _rows(db, "duplicate_function_bodies") == []
