@@ -272,3 +272,19 @@ def test_added_lines_that_look_like_headers_and_mnemonic_prefixes(repo):
     db = _index(repo)
     names = {f.impact.name for f in review(db, repo, "main").functions}
     assert names == {"stable", "lonely"}
+
+
+def test_inter_hunk_context_in_the_users_config(repo):
+    _git(repo, "config", "diff.interHunkContext", "3")
+    core = repo / "pkg" / "core.py"
+    # Lines 2 and 5 change with two unchanged lines between: within 3, so
+    # git merges them into one hunk with those lines as context.
+    core.write_text(core.read_text().replace("return 1\n\n\ndef target(x):",
+                                             "return 11\n\n\ndef target(x, y=0):"))
+    # A file whose diff comes after the merged hunk, so a parser that
+    # mis-counts the hunk swallows it.
+    test = repo / "tests" / "test_api.py"
+    test.write_text(test.read_text().replace("== 1", "== 1  # checked"))
+    db = _index(repo)
+    assert {f.impact.name for f in review(db, repo, "main").functions} == {
+        "stable", "target", "test_handler"}
