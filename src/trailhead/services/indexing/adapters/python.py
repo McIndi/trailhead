@@ -228,9 +228,11 @@ def _body_hash(node, source: bytes) -> str | None:
         return None
     parts: list[str] = []
     children = list(body.children)
-    # Skip the docstring: a leading string expression statement.
+    # Skip the docstring: a leading constant string.  An f-string there is
+    # not a docstring: it runs the code in its {...}, so it stays.
     if children and children[0].type == "expression_statement" \
-            and children[0].child_count == 1 and children[0].children[0].type == "string":
+            and children[0].child_count == 1 and children[0].children[0].type == "string" \
+            and not any(c.type == "interpolation" for c in children[0].children[0].children):
         children = children[1:]
     # Each syntax node contributes its type around its children, so the same
     # tokens nested differently (a return inside vs after an if block) hash
