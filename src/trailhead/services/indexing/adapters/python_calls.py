@@ -70,6 +70,8 @@ INFERRED = "inferred"
 
 _FUNC_TYPES = ("function_definition", "async_function_definition")
 _MAX_DEPTH = 8
+# The longest dotted name looked up by path for a namespace package.
+_MAX_NAMESPACE_PARTS = 8
 
 # Method names of builtin and common standard library types.  A call such as
 # ``thing.get(...)`` on a receiver of unknown type is far more likely to be
@@ -815,19 +817,34 @@ def resolve_pending_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
     seen = {(e.out_v.id, e.in_v.id) for e in graph.edges(EDGE_CALLS)}
     ref_seen = {(e.out_v.id, e.in_v.id) for e in graph.edges(EDGE_REFERENCES)}
 
+    # Namespace packages (PEP 420) have no __init__.py, so a module in one is
+    # named by its file alone ("core" for pkg/core.py) while code imports it
+    # as pkg.core. Python finds it from whichever directory is on sys.path;
+    # here a dotted name of two or more parts is looked up by the end of
+    # the module's path, and used when exactly one module matches.
+    by_path_suffix: dict[str, list[Vertex]] = {}
+    for m in modules:
+        path = Path(m.properties["path"])
+        parts = list(path.parent.parts) if path.name == "__init__.py" else [*path.parent.parts, path.stem]
+        for size in range(2, min(len(parts), _MAX_NAMESPACE_PARTS) + 1):
+            by_path_suffix.setdefault(".".join(parts[-size:]), []).append(m)
+
     def module_named(name: str) -> Vertex | None:
         found = by_qualname.get(name)
+        if found:
+            return found[0] if len(found) == 1 else None
+        found = by_path_suffix.get(name) if "." in name else None
         return found[0] if found and len(found) == 1 else None
 
     def from_module_path(modname: str, rest: list[str], depth: int):
-        i = 0
-        while i < len(rest) and module_named(f"{modname}.{rest[i]}") is not None:
-            modname = f"{modname}.{rest[i]}"
-            i += 1
-        module = module_named(modname)
-        if module is None or i == len(rest):
-            return None
-        return resolve(module, rest[i:], depth + 1)
+        # The longest prefix that is a module, leaving at least one name to
+        # look up in it. A namespace package is no module itself, so
+        # pkg.sub.deep.leaf can skip pkg and pkg.sub.
+        for i in range(len(rest) - 1, -1, -1):
+            module = module_named(".".join([modname, *rest[:i]]))
+            if module is not None:
+                return resolve(module, rest[i:], depth + 1)
+        return None
 
     def via_binding(module: Vertex, binding: tuple, rest: list[str], depth: int):
         if binding[0] == "module":
