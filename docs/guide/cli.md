@@ -117,8 +117,35 @@ Run a semantic similarity query against stored vertex embeddings:
 ```powershell
 th query similar "find sqlite vector initialization code"
 th query similar "find sqlite vector initialization code" --sqlite-db ./.trailhead/graph.db
-th query similar "graph persistence" --sqlite-db ./.trailhead/graph.db --label function --k 5 --output json
+th query similar "graph persistence" --sqlite-db ./.trailhead/graph.db --label function -k 5 --output json
 ```
+
+List and run the built-in query templates (see [Built-in query templates](http-api.md#built-in-query-templates)):
+
+```powershell
+th query templates
+th query template function_complexity --limit 20
+th query template coverage_risk_hotspots --columns name,path,line,complexity,coverage_pct,risk
+th query template uncovered_functions --output json
+```
+
+Table output leaves out the long `source` and `docstring` columns unless you name them with `--columns`.
+
+## coverage
+
+Import a test coverage report so queries can use measured coverage. The format is detected from the content: coverage.py JSON (`coverage json`), LCOV (`lcov.info`), or Cobertura XML (`coverage xml`, Jest, coverlet, gocover-cobertura and others).
+
+```powershell
+coverage run -m pytest
+coverage json                      # writes coverage.json
+th index .
+th coverage import coverage.json
+th query template coverage_risk_hotspots --limit 25
+```
+
+Relative paths in the report are resolved against the directory that holds the report; pass `--root` when the tests ran somewhere else. If none of the report's files are in the index, nothing is imported and the stored coverage is kept.
+
+Coverage is stored per file and line, so it survives re-indexing. Import again after each test run.
 
 ## Tests
 

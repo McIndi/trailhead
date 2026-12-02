@@ -118,7 +118,7 @@ ORDER BY symbol_kind, path, line, name;
         title="Symbols Not Represented by Tests",
         description=(
             "Heuristic report for modules/functions/methods not represented by tests. "
-            "Matches by expected test file path or test function source containing symbol name."
+            "Matches by expected test file path or test function source containing symbol name. For measured data, import a coverage report with `th coverage import` and use the coverage templates."
         ),
         sql="""
 WITH symbols AS (
@@ -186,7 +186,7 @@ ORDER BY s.symbol_kind, s.path, s.line, s.name;
         name="test_coverage_ratio_by_file",
         category="testing",
         title="Test Coverage Ratio by File",
-        description="Heuristic representation ratio by source file based on naming and symbol mentions in tests.",
+        description="Heuristic representation ratio by source file based on naming and symbol mentions in tests. For measured data, import a coverage report with `th coverage import` and use the coverage templates.",
         sql="""
 WITH symbols AS (
   SELECT
@@ -246,7 +246,7 @@ ORDER BY represented_pct ASC, missing_symbols DESC, path;
         name="largest_untested_symbols",
         category="testing",
         title="Largest Untested Symbols",
-        description="Heuristic list of unrepresented symbols ranked by source length.",
+        description="Heuristic list of unrepresented symbols ranked by source length. For measured data, import a coverage report with `th coverage import` and use the coverage templates.",
         sql="""
 WITH symbols AS (
   SELECT
@@ -532,13 +532,120 @@ ORDER BY symbol_kind, path, line, name;
     ),
 )
 
+# Paths that look like test code, for the coverage templates.  Matches the
+# directory names and file name patterns used by is_test_path() in the
+# Python adapter.  Uses "!" as the LIKE escape so "_" is literal.
+# The file-name checks use the base name only (SQLite has no basename():
+# rtrim() strips the trailing non-slash characters, leaving the directory).
+_BASENAME = "replace(path, rtrim(path, replace(path, '/', '')), '')"
+_NOT_TEST_PATH = f"""
+  AND replace(path, char(92), '/') NOT LIKE '%/tests/%'
+  AND replace(path, char(92), '/') NOT LIKE '%/test/%'
+  AND replace(path, char(92), '/') NOT LIKE '%/testing/%'
+  AND replace(path, char(92), '/') NOT LIKE '%/testsuite/%'
+  AND {_BASENAME} NOT LIKE 'test!_%' ESCAPE '!'
+  AND {_BASENAME} NOT LIKE '%!_test.py' ESCAPE '!'
+  AND {_BASENAME} != 'conftest.py'
+""".strip()
+
+_COVERAGE_TEMPLATES: tuple[QueryTemplate, ...] = (
+    QueryTemplate(
+        name="coverage_risk_hotspots",
+        category="coverage",
+        title="Coverage Risk Hotspots",
+        description=(
+            "Measured: functions ranked by complexity x the share of their lines that "
+            "no test ran. Needs `th coverage import`. Test code is left out."
+        ),
+        sql=f"""
+SELECT
+  name, path, line, end_line, complexity, statements, covered, coverage_pct,
+  ROUND(complexity * (1.0 - covered * 1.0 / statements), 1) AS risk,
+  vertex_id
+FROM function_coverage
+WHERE label = 'function' AND measured = 1 AND statements > 0 AND covered < statements
+  {_NOT_TEST_PATH}
+ORDER BY risk DESC, complexity DESC, path, line;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="uncovered_functions",
+        category="coverage",
+        title="Functions No Test Runs",
+        description=(
+            "Measured: functions in covered files with no executed line, most complex "
+            "first. Needs `th coverage import`. Test code is left out."
+        ),
+        sql=f"""
+SELECT name, path, line, end_line, complexity, statements, vertex_id
+FROM function_coverage
+WHERE label = 'function' AND measured = 1 AND statements > 0 AND covered = 0
+  {_NOT_TEST_PATH}
+ORDER BY complexity DESC, statements DESC, path, line;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="coverage_by_file",
+        category="coverage",
+        title="Coverage by File",
+        description=(
+            "Measured: line coverage of each indexed file in the coverage report, "
+            "lowest first, with how many of its functions no test runs. Test code is left out."
+        ),
+        sql=f"""
+WITH files AS (
+  SELECT cf.path, COUNT(c.line) AS statements, COALESCE(SUM(c.hits > 0), 0) AS covered
+  FROM coverage_files cf
+  LEFT JOIN line_coverage c ON c.path = cf.path
+  GROUP BY cf.path
+)
+SELECT
+  f.path,
+  f.statements,
+  f.covered,
+  ROUND(100.0 * f.covered / NULLIF(f.statements, 0), 1) AS coverage_pct,
+  (SELECT COUNT(*) FROM function_coverage fc
+    WHERE fc.path = f.path AND fc.label = 'function'
+      AND fc.statements > 0 AND fc.covered = 0) AS uncovered_functions
+FROM files f
+WHERE f.path IN (SELECT path FROM vertices WHERE label = 'module')
+  {_NOT_TEST_PATH.replace("path", "f.path")}
+ORDER BY coverage_pct IS NULL, coverage_pct ASC, f.statements DESC, f.path;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="unmeasured_files",
+        category="coverage",
+        title="Files Missing from the Coverage Report",
+        description=(
+            "Indexed source files that the coverage report does not mention at all "
+            "(never imported by the test run), by total complexity. Test code is left out."
+        ),
+        sql=f"""
+SELECT
+  m.path,
+  (SELECT COUNT(*) FROM vertices f
+    WHERE f.label = 'function' AND f.path = m.path) AS functions,
+  (SELECT COALESCE(SUM(f.complexity), 0) FROM vertices f
+    WHERE f.label = 'function' AND f.path = m.path) AS total_complexity
+FROM vertices m
+WHERE m.label = 'module'
+  AND NOT EXISTS (SELECT 1 FROM coverage_files c WHERE c.path = m.path)
+  {_NOT_TEST_PATH.replace("path", "m.path")}
+ORDER BY total_complexity DESC, m.path;
+""".strip(),
+    ),
+)
+
+_QUERY_TEMPLATES = _QUERY_TEMPLATES + _COVERAGE_TEMPLATES
+
 
 def list_query_templates() -> list[dict[str, str]]:
     """Return starter query metadata for UI/API listing."""
     return [
         {
             "name": template.name,
-          "category": template.category,
+            "category": template.category,
             "title": template.title,
             "description": template.description,
         }
