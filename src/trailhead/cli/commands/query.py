@@ -12,6 +12,8 @@ from typing import Any
 from trailhead.services.config import get_cache_dir
 from trailhead.services.indexing.query import execute_sql_query
 from trailhead.services.indexing.query import find_similar_vertices
+from trailhead.services.indexing.query_templates import get_query_template
+from trailhead.services.indexing.query_templates import list_query_templates
 
 DEFAULT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 _DEFAULT_DB_SUBPATH = ".trailhead/db.sqlite"
@@ -97,6 +99,49 @@ def configure_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     similar_parser.set_defaults(func=run_similar)
 
+    templates_parser = query_subparsers.add_parser(
+        "templates",
+        help="List the built-in query templates.",
+        description="List the built-in query templates by category.",
+    )
+    templates_parser.add_argument(
+        "--output",
+        choices=["json", "table"],
+        default="table",
+        help="Output format (default: table).",
+    )
+    templates_parser.set_defaults(func=run_templates)
+
+    template_parser = query_subparsers.add_parser(
+        "template",
+        help="Run a built-in query template.",
+        description="Run a built-in query template (see `th query templates`).",
+    )
+    template_parser.add_argument("name", help="Template name, for example coverage_risk_hotspots.")
+    template_parser.add_argument(
+        "--sqlite-db",
+        default=None,
+        help=f"Path to the SQLite database file (default: ./{_DEFAULT_DB_SUBPATH}).",
+    )
+    template_parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Show at most this many rows.",
+    )
+    template_parser.add_argument(
+        "--columns",
+        default=None,
+        help="Comma-separated columns to show (default: all but long text columns).",
+    )
+    template_parser.add_argument(
+        "--output",
+        choices=["json", "table"],
+        default="table",
+        help="Output format (default: table).",
+    )
+    template_parser.set_defaults(func=run_template)
+
 
 def run_sql(args: argparse.Namespace) -> int:
     db_path = Path(args.sqlite_db).resolve() if args.sqlite_db else Path.cwd() / _DEFAULT_DB_SUBPATH
@@ -109,6 +154,48 @@ def run_sql(args: argparse.Namespace) -> int:
     except ValueError as exc:
         logger.error(str(exc))
         return 1
+    _print_rows(columns, rows, output=args.output)
+    return 0
+
+
+# Long text columns some templates return; left out of table output unless
+# asked for with --columns.
+_LONG_COLUMNS = frozenset({"source", "docstring"})
+
+
+def run_templates(args: argparse.Namespace) -> int:
+    templates = list_query_templates()
+    _print_rows(["category", "name", "description"], templates, output=args.output)
+    return 0
+
+
+def run_template(args: argparse.Namespace) -> int:
+    db_path = Path(args.sqlite_db).resolve() if args.sqlite_db else Path.cwd() / _DEFAULT_DB_SUBPATH
+    if not db_path.exists():
+        logger.error("SQLite database not found: %s", db_path)
+        return 1
+    try:
+        template = get_query_template(args.name)
+        columns, rows = execute_sql_query(db_path, template.sql)
+    except ValueError as exc:
+        logger.error(str(exc))
+        return 1
+    except Exception as exc:  # sqlite3 errors, e.g. a database from an older version
+        logger.error("Template %s failed: %s", args.name, exc)
+        return 1
+    if args.limit is not None:
+        rows = rows[: max(args.limit, 0)]
+    if args.columns:
+        wanted = [c.strip() for c in args.columns.split(",") if c.strip()]
+        unknown = [c for c in wanted if c not in columns]
+        if unknown:
+            logger.error("Unknown column(s) %s; available: %s", ", ".join(unknown), ", ".join(columns))
+            return 1
+        columns = wanted
+    elif args.output == "table":
+        columns = [c for c in columns if c not in _LONG_COLUMNS]
+    if args.output == "json":
+        rows = [{c: row.get(c) for c in columns} for row in rows]
     _print_rows(columns, rows, output=args.output)
     return 0
 

@@ -204,8 +204,35 @@ Run a semantic similarity query against stored vertex embeddings:
 ```powershell
 th query similar "find sqlite vector initialization code"
 th query similar "find sqlite vector initialization code" --sqlite-db ./.trailhead/graph.db
-th query similar "graph persistence" --sqlite-db ./.trailhead/graph.db --label function --k 5 --output json
+th query similar "graph persistence" --sqlite-db ./.trailhead/graph.db --label function -k 5 --output json
 ```
+
+List and run the built-in query templates (see [Built-in query templates](#built-in-query-templates)):
+
+```powershell
+th query templates
+th query template function_complexity --limit 20
+th query template coverage_risk_hotspots --columns name,path,line,complexity,coverage_pct,risk
+th query template uncovered_functions --output json
+```
+
+Table output leaves out the long `source` and `docstring` columns unless you name them with `--columns`.
+
+### coverage
+
+Import a test coverage report so queries can use measured coverage. The format is detected from the content: coverage.py JSON (`coverage json`), LCOV (`lcov.info`), or Cobertura XML (`coverage xml`, Jest, coverlet, gocover-cobertura and others).
+
+```powershell
+coverage run -m pytest
+coverage json                      # writes coverage.json
+th index .
+th coverage import coverage.json
+th query template coverage_risk_hotspots --limit 25
+```
+
+Relative paths in the report are resolved against the directory that holds the report; pass `--root` when the tests ran somewhere else. If none of the report's files are in the index, nothing is imported and the stored coverage is kept.
+
+Coverage is stored per file and line, so it survives re-indexing. Import again after each test run.
 
 ## HTTP API
 
@@ -258,7 +285,7 @@ The two core tables are:
 | `label` | TEXT | `defines`, `has_method`, `imports`, `calls` |
 | `out_v_id` | TEXT | Source vertex id |
 | `in_v_id` | TEXT | Target vertex id |
-| `properties_json` | TEXT | Always `{}` currently |
+| `properties_json` | TEXT | `{"resolution": "exact"}` or `{"resolution": "inferred"}` on Python `calls` edges (see below); `{}` otherwise |
 
 Edge labels and their meaning:
 
@@ -268,6 +295,26 @@ Edge labels and their meaning:
 | `has_method` | Class → method |
 | `imports` | Module → external symbol it imports |
 | `calls` | Function → function it calls |
+
+For Python, `calls` edges are resolved the way Python resolves names: enclosing function scopes, then the module, then imports (absolute, relative, aliased, star imports and package re-exports); `self.`/`cls.` methods and `super()` through base classes; and `Class.method`. A call such as `mapping.get(...)` on a receiver whose type is unknown is linked only when exactly one method in the project has that name and the name is not a method of a builtin or common standard library type; production code is never linked to test code this way. Those edges have `{"resolution": "inferred"}`; all other Python call edges have `{"resolution": "exact"}`. Calls into builtins and third-party libraries get no edge. Other languages still link calls by name.
+
+Incremental re-indexing keeps the calls within the changed file; calls to and from other files come back on the next full `th index`.
+
+**Coverage** (filled by `th coverage import`):
+
+| Table / view | Notes |
+|--------------|-------|
+| `line_coverage` | `path`, `line`, `hits`: one row per measurable line; `hits = 0` means it never ran |
+| `coverage_files` | `path`: every file the report mentions, including files with no measurable lines |
+| `function_coverage` | View: each function and class with `statements`, `covered`, `coverage_pct` over its body (the lines after its `def`/`class` line, through `end_line`), and `measured` (0 when its file is not in the report). Nested definitions count toward the enclosing one. |
+
+```sql
+-- Complex functions that the tests barely run
+SELECT name, path, line, complexity, coverage_pct
+FROM function_coverage
+WHERE label = 'function' AND measured = 1 AND coverage_pct < 50
+ORDER BY complexity DESC;
+```
 
 `source` and `docstring` live inside `properties_json` rather than as top-level columns. To filter on them in SQL, use `json_extract`:
 
@@ -328,7 +375,8 @@ Templates are pre-built SQL queries runnable without writing any SQL. Categories
 | Category | Templates |
 |----------|-----------|
 | `quality` | `function_complexity`, `missing_docstrings`, `undocumented_public_api`, `todo_fixme_inventory` |
-| `testing` | `symbols_not_represented_by_tests`, `test_coverage_ratio_by_file`, `largest_untested_symbols` |
+| `testing` | `symbols_not_represented_by_tests`, `test_coverage_ratio_by_file`, `largest_untested_symbols` (name matching only, no measurement) |
+| `coverage` | `coverage_risk_hotspots`, `uncovered_functions`, `coverage_by_file`, `unmeasured_files` (measured; need `th coverage import`) |
 | `architecture` | `duplicate_symbol_names`, `dependency_hotspots`, `external_dependency_pressure` |
 | `calls` | `most_called_functions`, `call_graph_hubs` |
 | `data_health` | `missing_source_for_functions`, `orphan_edges` |
@@ -338,7 +386,7 @@ Templates are pre-built SQL queries runnable without writing any SQL. Categories
 1. **Find a starting point** — use semantic search or `/api/graph/vertices?name=...` to locate a vertex and grab its `id`.
 2. **Understand its call chain** — traverse outward with `edge_labels=calls` to see what it calls; inward to see its callers.
 3. **Understand its structure** — traverse with `edge_labels=defines,has_method` to see what a module or class contains.
-4. **Run quality checks** — use the built-in templates for complexity, missing docs, or dependency hotspots without writing SQL.
+4. **Run quality checks** — use the built-in templates for complexity, missing docs, or dependency hotspots without writing SQL; import coverage to rank risky, untested code.
 5. **Ad-hoc queries** — use `/api/query/sql` with `json_extract` to filter on source content, docstrings, or any property.
 
 ## Tests
