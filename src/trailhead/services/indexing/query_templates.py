@@ -544,8 +544,14 @@ _NOT_TEST_PATH = f"""
   AND replace(path, char(92), '/') NOT LIKE '%/testing/%'
   AND replace(path, char(92), '/') NOT LIKE '%/testsuite/%'
   AND {_BASENAME} NOT LIKE 'test!_%' ESCAPE '!'
-  AND {_BASENAME} NOT LIKE '%!_test.py' ESCAPE '!'
+  AND {_BASENAME} NOT LIKE '%!_test.%' ESCAPE '!'
   AND {_BASENAME} != 'conftest.py'
+  AND {_BASENAME} NOT LIKE '%.test.%'
+  AND {_BASENAME} NOT LIKE '%.spec.%'
+  AND NOT ({_BASENAME} GLOB '*Test.java' OR {_BASENAME} GLOB '*Tests.java'
+           OR {_BASENAME} GLOB '*Test.kt' OR {_BASENAME} GLOB '*Tests.kt'
+           OR {_BASENAME} GLOB '*Test.cs' OR {_BASENAME} GLOB '*Tests.cs'
+           OR {_BASENAME} GLOB '*Test.php' OR {_BASENAME} GLOB '*Tests.php')
 """.strip()
 
 _COVERAGE_TEMPLATES: tuple[QueryTemplate, ...] = (
