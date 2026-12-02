@@ -1,6 +1,7 @@
 """Decorators, references and the templates built on them (Python)."""
 from __future__ import annotations
 
+import json
 import textwrap
 from pathlib import Path
 
@@ -290,3 +291,45 @@ def test_a_later_definition_replaces_an_earlier_one(project):
     lines = {(e.out_v.properties["name"], e.in_v.properties["line"])
              for e in graph.edges("calls") if e.in_v.properties["name"] == "helper"}
     assert lines == {("use", 5), ("elsewhere", 5)}
+
+
+def test_lambda_defaults_and_computed_all_keep_their_calls(project):
+    graph = project({
+        "mod.py": """
+            def build():
+                return 1
+
+            def make_exports():
+                return []
+
+            __all__ = make_exports()
+
+            def outer():
+                return lambda value=build(): value
+        """,
+    })
+    assert ("outer", "build") in _edges(graph, "calls")
+    assert ("mod", "make_exports") in _edges(graph, "references")
+
+
+def test_incremental_reindex_keeps_config_references(tmp_path):
+    from trailhead.services.indexing.sqlite_store import reindex_file
+    from trailhead.services.indexing.query import execute_sql_query
+
+    _write(tmp_path, {
+        "pyproject.toml": '[project.scripts]\ntool = "pkg.cli:entry"\n',
+        "pkg/__init__.py": "",
+        "pkg/cli.py": "def entry():\n    return helper()\n\n\ndef helper():\n    return 1\n",
+    })
+    db = tmp_path / "db.sqlite"
+    persist_graph(index_directory(tmp_path), db)
+    cli = tmp_path / "pkg" / "cli.py"
+    cli.write_text(cli.read_text() + "\n\ndef added():\n    return entry()\n")
+    reindex_file(db, cli, initialize_vector_extension=False)
+
+    _, rows = execute_sql_query(db, "SELECT name, json_extract(properties_json, '$.config_references') AS refs "
+                                    "FROM vertices WHERE label = 'function' ORDER BY name")
+    refs = {r["name"]: r["refs"] for r in rows}
+    assert json.loads(refs["entry"]) == [str(tmp_path / "pyproject.toml")]
+    _, rows = execute_sql_query(db, get_query_template("possibly_dead_functions").sql)
+    assert [r["name"] for r in rows] == ["added"]
