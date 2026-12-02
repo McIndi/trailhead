@@ -5,11 +5,13 @@ index in memory, then save/load the graph from one sqlite file on disk.
 """
 from __future__ import annotations
 
+import ast
 import importlib.resources
 import json
 import re
 import sqlite3
 import struct
+import textwrap
 from pathlib import Path
 
 from trailhead.services.embeddings import generate_embeddings
@@ -440,7 +442,31 @@ def reindex_file(
 # re-embedded in full (see LiveIndexer.synchronize), never mixed.
 EMBEDDING_TEXT_VERSION = "2"
 _MAX_EMBEDDING_TEXT = 1000
-_DOCSTRING_LITERAL = re.compile(r'^\s*[rRuUbB]*("""|\'\'\')[\s\S]*?\1', re.MULTILINE)
+
+
+def _without_docstring(source: str) -> str:
+    """A Python function's source without its docstring statement.
+
+    Only the leading string statement of the function's body is removed
+    (any quoting style); other string literals, such as a triple-quoted SQL
+    query, stay.  Source that doesn't parse, or a docstring on the same line
+    as the ``def``, is returned unchanged.
+    """
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except SyntaxError:
+        return source
+    if not tree.body or not isinstance(tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return source
+    func = tree.body[0]
+    first = func.body[0] if func.body else None
+    if not (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)):
+        return source
+    if first.lineno == func.lineno or first.end_lineno is None:
+        return source
+    lines = source.splitlines(keepends=True)
+    return "".join(lines[: first.lineno - 1] + lines[first.end_lineno:])
 
 
 def _words(name: str) -> str:
@@ -479,7 +505,7 @@ def _vertex_text(vertex: Vertex) -> str:
         lines.append(" ".join(first.split())[:400])
     source = props.get("source")
     if vertex.label == "function" and isinstance(source, str) and source.strip():
-        code = _DOCSTRING_LITERAL.sub("", source, count=1) if docstring else source
+        code = _without_docstring(source) if docstring and path.endswith(".py") else source
         lines.append(" ".join(code.split()))
     return "\n".join(lines)[:_MAX_EMBEDDING_TEXT]
 
