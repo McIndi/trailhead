@@ -240,3 +240,23 @@ def test_a_removed_method_is_found_although_another_class_has_one_of_that_name(r
     core.write_text("class B:\n    def run(self):\n        return 2\n")
     result = review(db, repo, "work")
     assert [(f.impact.name, f.impact.line, f.removed) for f in result.functions if f.removed] == [("run", 2, True)]
+
+
+def test_removing_a_functions_last_statement_counts_for_it(repo):
+    core = repo / "pkg" / "core.py"
+    core.write_text(core.read_text().replace("    return 2\n", "    setup = 1\n\n    return 2\n"))
+    _git(repo, "commit", "-qam", "longer target")
+    _git(repo, "switch", "-q", "-c", "trim")
+    core.write_text(core.read_text().replace("\n    return 2\n", "\n"))
+    db = _index(repo)                       # fresh
+    result = review(db, repo, "work")
+    assert [f.impact.name for f in result.functions] == ["target"]
+
+
+def test_tests_only_paths_are_relative_to_the_current_directory(repo, capsys, monkeypatch):
+    core = repo / "pkg" / "core.py"
+    core.write_text(core.read_text().replace("return 2", "return 22"))
+    _index(repo)
+    monkeypatch.chdir(repo / "pkg")
+    assert main(["review", "--tests-only"]) == 0
+    assert capsys.readouterr().out.split() == [str(Path("..") / "tests" / "test_api.py")]
