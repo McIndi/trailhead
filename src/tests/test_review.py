@@ -197,3 +197,20 @@ def test_deleted_test_files_are_not_selected(repo):
     result = review(db, repo, "main")
     assert result.test_files == []
     assert [Path(p).name for p in result.deleted_files] == ["test_api.py"]
+
+
+def test_shortening_a_function_does_not_report_the_next_one_removed(tmp_path):
+    pytest.importorskip("tree_sitter_javascript")
+    root = tmp_path / "js"
+    root.mkdir()
+    app = root / "app.js"
+    app.write_text("function first(x) {\n  let a = 1;\n  let b = 2;\n  let c = 3;\n  let d = 4;\n"
+                   "  return a + b + c + d + x;\n}\n\nfunction second(y) {\n  return y;\n}\n")
+    (root / ".gitignore").write_text(".trailhead/\n")
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    app.write_text("function first(x) {\n  return x;\n}\n\nfunction second(y) {\n  return y;\n}\n")
+    db = _index(root)                       # fresh: spans use the new line numbers
+    result = review(db, root, "main")
+    assert [(f.impact.name, f.removed) for f in result.functions] == [("first", False)]
