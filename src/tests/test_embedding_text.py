@@ -68,3 +68,17 @@ def test_synchronize_rebuilds_embeddings_from_an_older_text(tmp_path, monkeypatc
     rebuilt.clear()
     LiveIndexer(root=root, db_path=db, model_name=None).synchronize()  # no model: keep
     assert rebuilt == []
+
+
+def test_only_the_real_docstring_is_removed_from_the_source():
+    graph = PropertyGraph()
+    source = ('    def fetch(conn):\n'
+              '        "Fetch accounts."\n'
+              '        return conn.execute(\n'
+              '            """SELECT id, name FROM accounts"""\n'
+              '        )\n')
+    v = graph.add_vertex("function", name="fetch", path="/p/db.py", line=1,
+                         docstring="Fetch accounts.", source=source)
+    text = _vertex_text(v)
+    assert "SELECT id, name FROM accounts" in text
+    assert text.count("Fetch accounts.") == 1      # from the docstring line, not the code

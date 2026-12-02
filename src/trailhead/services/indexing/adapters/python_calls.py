@@ -263,6 +263,44 @@ _TARGET_FIELDS = {
 _MODULE_ATTR = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)$")
 _QUOTED_MODULE_ATTR = re.compile(r"[\"']([A-Za-z_][\w.]*:[A-Za-z_][\w.]*)[\"']")
 
+def _toml_strings(text: str) -> list[str]:
+    """Every string value in a TOML document, so commented-out lines don't
+    count.  Uses tomllib (Python 3.11+); on 3.10 it falls back to quoted
+    text with comments stripped."""
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        lines = []
+        for line in text.splitlines():
+            quote = None
+            for i, char in enumerate(line):
+                if quote:
+                    if char == quote:
+                        quote = None
+                elif char in "\"'":
+                    quote = char
+                elif char == "#":
+                    line = line[:i]
+                    break
+            lines.append(line)
+        return _QUOTED_MODULE_ATTR.findall("\n".join(lines))
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return []
+    found: list[str] = []
+    stack: list = [data]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
+
+
 _COMPREHENSIONS = ("list_comprehension", "set_comprehension",
                    "dictionary_comprehension", "generator_expression")
 
@@ -998,7 +1036,7 @@ def resolve_pending_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
             text = config.read_text(encoding="utf-8")
         except OSError:
             continue
-        for value in _QUOTED_MODULE_ATTR.findall(text):
+        for value in _toml_strings(text):
             match = _MODULE_ATTR.match(value)
             if not match:
                 continue
