@@ -208,3 +208,12 @@ def test_is_test_path_and_the_sql_filter_agree(path, expected, tmp_path):
         kept = conn.execute(f"SELECT 1 FROM (SELECT ? AS path) WHERE 1 = 1 {_NOT_TEST_PATH}",
                             (path,)).fetchone()
     assert (kept is None) is expected
+
+
+def test_a_concatenated_docstring_is_ignored_like_any_docstring(indexed):
+    body = "    total = 0\n    for i in range(3):\n        total += i\n    return total\n"
+    db = indexed({
+        "a.py": 'def first():\n    "First " "description."\n' + body,
+        "b.py": 'def second():\n    "Another " "text."\n' + body,
+    })
+    assert sorted(r["name"] for r in _rows(db, "duplicate_function_bodies")) == ["first", "second"]

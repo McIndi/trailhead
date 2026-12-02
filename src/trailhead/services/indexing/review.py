@@ -74,10 +74,17 @@ def removed_lines(root: Path, base: str) -> dict[str, set[int]]:
     return _parse_diff(root, base)[1]
 
 
-def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, set[int]]]:
+def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, set[int]],
+                                                dict[str, dict[int, str]]]:
+    """``(changed, removed, anchors)``: new-side changed lines, old-side
+    removed lines of surviving files, and for each pure deletion the
+    new-side line it is anchored after, with the first non-blank line it
+    deleted."""
     merge_base = _git(root, "merge-base", base, "HEAD").strip()
     changed: dict[str, set[int]] = {}
     removed: dict[str, set[int]] = {}
+    anchors: dict[str, dict[int, str]] = {}
+    anchor: tuple[str, int] | None = None
     old_path: str | None = None
     current: set[int] | None = None
     current_removed: set[int] | None = None
@@ -95,7 +102,12 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
             current = changed.setdefault(str((root / name).resolve()), set()) if name else None
             current_removed = (removed.setdefault(str((root / name).resolve()), set())
                                if name and not deleted else None)
+        elif line.startswith("-") and anchor is not None and line[1:].strip():
+            path_key, at = anchor
+            anchors.setdefault(path_key, {}).setdefault(at, line[1:])
+            anchor = None
         elif line.startswith("@@") and current is not None:
+            anchor = None
             match = _HUNK.match(line)
             if match:
                 old_start, old_count = int(match.group(1)), int(match.group(2) or 1)
@@ -106,6 +118,8 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
                     if current_removed is not None and old_count:
                         current_removed.update(range(old_start, old_start + old_count))
                 current.update(range(start, start + count) if count else [max(start, 1)])
+                if not count and not deleted and name:
+                    anchor = (str((root / name).resolve()), max(start, 1))
     for name in _git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
         if not name:
             continue
@@ -116,7 +130,8 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
             continue
         changed[str(path)] = set(range(1, total + 1))
     return ({path: lines for path, lines in changed.items() if lines},
-            {path: lines for path, lines in removed.items() if lines})
+            {path: lines for path, lines in removed.items() if lines},
+            anchors)
 
 
 def _function_names(path: Path) -> set[str] | None:
@@ -134,6 +149,32 @@ def _function_names(path: Path) -> set[str] | None:
              and e.out_v.label != "module"}
     return {f"{owner[v.id]}.{v.properties.get('name')}" if v.id in owner else v.properties.get("name")
             for v in graph.vertices("function")}
+
+
+def _indent(text: str) -> int:
+    return len(text) - len(text.lstrip())
+
+
+def _function_before(spans: list[tuple[str, int, int]], line: int, path: Path,
+                     deleted: str) -> list:
+    """The function ending closest before *line*, when only blank lines lie
+    between them and the *deleted* text was indented inside it."""
+    before = [s for s in spans if s[2] < line]
+    if not before:
+        return []
+    end = max(s[2] for s in before)
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    if any(text[n - 1].strip() for n in range(end + 1, min(line, len(text)) + 1)):
+        return []
+    found = [s for s in before if s[2] == end]
+    innermost = min(found, key=lambda s: s[2] - s[1])
+    start = innermost[1]
+    if start > len(text) or _indent(deleted) <= _indent(text[start - 1]):
+        return []  # a whole definition at the same level was deleted
+    return [innermost]
 
 
 def _runnable_test_file(path: str) -> bool:
@@ -188,7 +229,7 @@ class Review:
 
 def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None) -> Review:
     root = repository_root(root)
-    changed, removed = _parse_diff(root, base)
+    changed, removed, anchors = _parse_diff(root, base)
     result = Review(base=base, root=root, changed_files=sorted(changed))
 
     with sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True) as conn:
@@ -228,6 +269,13 @@ def review(db_path: Path, root: Path, base: str, *, max_depth: int | None = None
         for number in lines:
             # The innermost function containing the line.
             inside = [s for s in spans if s[1] <= number <= s[2]]
+            deleted = anchors.get(path, {}).get(number)
+            if not inside and deleted is not None:
+                # A deletion anchored after a function's new last line (on
+                # the blank lines that follow it), whose text was indented
+                # inside that function, removed the function's last
+                # statements: it belongs to that function.
+                inside = _function_before(spans, number, Path(path), deleted)
             if inside:
                 vertex_id = min(inside, key=lambda s: s[2] - s[1])[0]
                 hits[vertex_id] = hits.get(vertex_id, 0) + 1
