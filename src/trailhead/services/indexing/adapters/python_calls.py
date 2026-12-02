@@ -890,6 +890,12 @@ def resolve_pending_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
             seen.add(key)
             graph.add_edge(EDGE_CALLS, caller, target, resolution=resolution)
 
+    # The alternative-definition groups hold Vertex objects; they are only
+    # needed while edges are added, so drop them once finalize is done.
+    def drop_alternates() -> None:
+        for v in graph.vertices():
+            v.properties.pop("_alternates", None)
+
     exact = inferred = 0
     for caller in graph.vertices("function"):
         pending = caller.properties.pop("_pending_calls", None)
@@ -1018,3 +1024,4 @@ def resolve_pending_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
                 refs = target.properties.setdefault("config_references", [])
                 if str(config) not in refs:
                     refs.append(str(config))
+    drop_alternates()
