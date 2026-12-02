@@ -291,18 +291,6 @@ def _same(a, b) -> bool:
     return a is not None and b is not None and a.id == b.id
 
 
-def _subscripts(target) -> list:
-    """Index expressions inside an assignment target (``a[i]`` → ``i``)."""
-    found, stack = [], [target]
-    while stack:
-        node = stack.pop()
-        if node.type == "subscript":
-            found.extend(c for c in node.children
-                         if c.type not in ("[", "]", ",") and not _same(c, node.child_by_field_name("value")))
-        stack.extend(node.children)
-    return found
-
-
 class _Scope:
     """A lexical scope: what it defines, imports and otherwise binds."""
 
@@ -359,8 +347,13 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
                 vertex = classes_by_line.get(line)
             if vertex is not None:
                 name = vertex.properties["name"]
-                if name in found and found[name].id != vertex.id:
+                if name in found and found[name].id != vertex.id \
+                        and not _same(child.parent, body):
+                    # Defined again inside an if/else/try branch: either
+                    # definition may be the one bound when the scope runs.
                     _alternate(found[name], vertex)
+                # A later definition directly in the scope's body replaces
+                # any earlier one, as Python's last binding wins.
                 found[name] = vertex
             elif node.type not in ("lambda",) + _COMPREHENSIONS:
                 stack.extend(reversed(child.children))
@@ -591,10 +584,8 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
             for child in node.children:
                 if not _same(child, target):
                     walk(child, scopes)
-            if target is not None and t in ("assignment", "augmented_assignment"):
-                # ``obj[key(x)] = ...``: subscripts in a target are still read.
-                for sub in _subscripts(target):
-                    walk(sub, scopes)
+            if target is not None:
+                walk_target(target, scopes)
             return
         if t in _FUNC_TYPES:
             func_v = funcs_by_line.get(node.start_point[0] + 1)
@@ -661,6 +652,29 @@ def collect_calls(tree_root, graph: PropertyGraph, module_v: Vertex, source: byt
         for child in node.children:
             walk(child, scopes)
 
+    def walk_target(target, scopes: list[_Scope]) -> None:
+        """Walk an assignment or loop target, skipping only the names it
+        binds: in ``factory().value = 1`` or ``table[key(x)] = v`` the
+        receiver and the index are evaluated and may call functions."""
+        t = target.type
+        if t == "identifier":
+            return
+        if t in ("pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern",
+                 "expression_list", "tuple", "list", "parenthesized_expression"):
+            for child in target.children:
+                walk_target(child, scopes)
+            return
+        if t == "attribute":
+            receiver = target.child_by_field_name("object")
+            if receiver is not None:
+                walk(receiver, scopes)
+            return
+        if t == "subscript":
+            for child in target.children:
+                walk(child, scopes)
+            return
+        walk(target, scopes)
+
     # Imports (module-level ones, and each function's own) and every class's
     # methods and bases are recorded before any call is classified, so the
     # order of definitions in the file doesn't matter.
@@ -722,7 +736,9 @@ def resolve_pending_calls(graph: PropertyGraph) -> None:
     class_module: dict[str, Vertex] = {}
     for edge in graph.edges("defines"):
         if edge.out_v.id in symbols and edge.in_v.label in ("function", "class"):
-            symbols[edge.out_v.id].setdefault(edge.in_v.properties.get("name", ""), edge.in_v)
+            # Later definitions replace earlier ones (conditional alternatives
+            # are linked through _alternates).
+            symbols[edge.out_v.id][edge.in_v.properties.get("name", "")] = edge.in_v
             if edge.in_v.label == "class":
                 class_module[edge.in_v.id] = edge.out_v
 

@@ -246,3 +246,47 @@ def test_entry_points_and_possibly_dead_templates(project, tmp_path):
 
     _, rows = execute_sql_query(db, get_query_template("possibly_dead_functions").sql)
     assert [r["name"] for r in rows] == ["unused"]
+
+
+def test_calls_in_assignment_target_receivers_and_indexes_are_kept(project):
+    graph = project({
+        "mod.py": """
+            def factory():
+                pass
+
+            def key():
+                pass
+
+            def use(table):
+                factory().value = 1
+                table[key()] = 2
+                first, second = 3, 4
+        """,
+    })
+    calls = _edges(graph, "calls")
+    assert {("use", "factory"), ("use", "key")} <= calls
+
+
+def test_a_later_definition_replaces_an_earlier_one(project):
+    graph = project({
+        "pkg/__init__.py": "",
+        "pkg/mod.py": """
+            def helper():
+                return 1
+
+            def helper():
+                return 2
+
+            def use():
+                helper()
+        """,
+        "pkg/other.py": """
+            from pkg.mod import helper
+
+            def elsewhere():
+                helper()
+        """,
+    })
+    lines = {(e.out_v.properties["name"], e.in_v.properties["line"])
+             for e in graph.edges("calls") if e.in_v.properties["name"] == "helper"}
+    assert lines == {("use", 5), ("elsewhere", 5)}
