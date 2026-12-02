@@ -1,7 +1,7 @@
 """Path conventions shared by the indexer and the queries."""
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 TEST_DIRECTORIES = frozenset({"test", "tests", "testing", "testsuite"})
 
@@ -10,13 +10,17 @@ def is_test_path(path: str) -> bool:
     """True for files that look like tests (by directory or file name).
 
     Matches ``test_*``, ``*_test.*`` (Python, Go), ``conftest.py``,
+    Django's ``tests.py`` and ``tests_*``,
     ``*.test.*`` and ``*.spec.*`` (JavaScript, TypeScript), ``*Test.*`` and
     ``*Tests.*`` (Java, Kotlin, C#, PHP), and any file under a ``test``,
     ``tests``, ``testing`` or ``testsuite`` directory.  The SQL filter in the
-    templates (``_NOT_TEST_PATH``) follows the same rules.
+    templates (``_NOT_TEST_PATH``) follows the same rules.  Backslashes
+    count as separators on every platform, as they do in the SQL filter.
     """
-    p = Path(path)
-    if p.name.startswith("test_") or p.stem.endswith("_test") or p.name == "conftest.py":
+    p = PurePosixPath(path.replace("\\", "/"))
+    if p.name.startswith(("test_", "tests_")) or p.stem.endswith("_test"):
+        return True
+    if p.name in ("conftest.py", "tests.py"):
         return True
     if ".test." in p.name or ".spec." in p.name:
         return True

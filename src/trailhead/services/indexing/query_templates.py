@@ -23,15 +23,18 @@ class QueryTemplate:
 # Python adapter.  Uses "!" as the LIKE escape so "_" is literal.
 # The file-name checks use the base name only (SQLite has no basename():
 # rtrim() strips the trailing non-slash characters, leaving the directory).
-_BASENAME = "replace(path, rtrim(path, replace(path, '/', '')), '')"
+# Backslashes become slashes first so Windows paths split the same way.
+_SLASHED = "replace(path, char(92), '/')"
+_BASENAME = f"replace({_SLASHED}, rtrim({_SLASHED}, replace({_SLASHED}, '/', '')), '')"
 _NOT_TEST_PATH = f"""
   AND replace(path, char(92), '/') NOT LIKE '%/tests/%'
   AND replace(path, char(92), '/') NOT LIKE '%/test/%'
   AND replace(path, char(92), '/') NOT LIKE '%/testing/%'
   AND replace(path, char(92), '/') NOT LIKE '%/testsuite/%'
   AND {_BASENAME} NOT LIKE 'test!_%' ESCAPE '!'
+  AND {_BASENAME} NOT LIKE 'tests!_%' ESCAPE '!'
   AND {_BASENAME} NOT LIKE '%!_test.%' ESCAPE '!'
-  AND {_BASENAME} != 'conftest.py'
+  AND {_BASENAME} NOT IN ('conftest.py', 'tests.py')
   AND {_BASENAME} NOT LIKE '%.test.%'
   AND {_BASENAME} NOT LIKE '%.spec.%'
   AND NOT ({_BASENAME} GLOB '*Test.java' OR {_BASENAME} GLOB '*Tests.java'

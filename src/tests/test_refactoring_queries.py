@@ -147,6 +147,48 @@ def test_impact_finds_methods_by_class_and_reports_coverage(indexed, tmp_path):
     assert (result.measured, result.coverage_pct) == (True, pytest.approx(66.7))
 
 
+def test_path_filters_accept_either_slash(indexed):
+    import sqlite3
+
+    from trailhead.services.indexing.graph_query import search_vertices
+    db = indexed(IMPACT_FILES)
+    # Store Windows-style paths, as the indexer does on Windows.
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE vertices SET properties_json = json_set(properties_json, '$.path',"
+                     " replace(json_extract(properties_json, '$.path'), '/', char(92)))"
+                     " WHERE json_extract(properties_json, '$.path') IS NOT NULL")
+    for where in ("pkg/core", r"pkg\core"):
+        assert len(find_functions(db, "target", where)) == 1
+        assert [v["properties"]["name"] for v in search_vertices(
+            db, name="target", label="function", path_contains=where)] == ["target"]
+
+
+def test_django_tests_py_counts_as_test_code(indexed):
+    db = indexed({
+        "pki/workflows.py": """
+            def issue_signed_certificate(request):
+                total = 0
+                for item in request:
+                    total += item
+                return total
+        """,
+        "pki/tests.py": """
+            from pki.workflows import issue_signed_certificate
+
+            def test_issue():
+                issue_signed_certificate([1])
+        """,
+        "pki/tests_workflows.py": """
+            from pki.workflows import issue_signed_certificate
+
+            def test_issue_twice():
+                issue_signed_certificate([1, 2])
+        """,
+    })
+    untested = {r["name"] for r in _rows(db, "largest_untested_symbols")}
+    assert not untested & {"issue_signed_certificate", "test_issue", "test_issue_twice"}
+
+
 def test_impact_cli(indexed, capsys):
     db = indexed(IMPACT_FILES)
     assert main(["impact", "target", "--sqlite-db", str(db), "--output", "json"]) == 0
@@ -188,6 +230,10 @@ def test_a_leading_f_string_is_not_a_docstring(indexed):
     ("testSave", "/p/tests/StoreTest.php", True),
     ("savesTheRecord", "/p/src/test/StoreTest.java", True),
     ("anonymous", "/p/tests/store.test.js", True),
+    ("test_issue", "/p/pki/tests.py", True),
+    ("setUp", "/p/pki/tests.py", False),
+    ("test_issue", "/p/pki/tests_workflows.py", True),
+    ("test_issue", r"C:\p\pki\tests_workflows.py", True),
 ])
 def test_is_test_function_by_language(name, path, expected):
     from trailhead.services.indexing.paths import is_test_function
@@ -198,9 +244,14 @@ def test_is_test_function_by_language(name, path, expected):
     ("/p/web/store.test.js", True), ("/p/web/store.spec.ts", True),
     ("/p/src/StoreTest.java", True), ("/p/src/StoreTests.cs", True),
     ("/p/core_test.go", True), ("/p/pkg/store.py", False), ("/p/src/Testing.java", False),
+    ("/p/pki/tests.py", True), ("/p/pki/tests_workflows.py", True),
+    ("/p/pki/latests.py", False),
+    (r"C:\p\pki\tests.py", True), (r"C:\p\pki\test_store.py", True),
+    (r"C:\p\pki\store.py", False),
 ])
 def test_is_test_path_and_the_sql_filter_agree(path, expected, tmp_path):
     import sqlite3
+
     from trailhead.services.indexing.paths import is_test_path
     from trailhead.services.indexing.query_templates import _NOT_TEST_PATH
     assert is_test_path(path) is expected

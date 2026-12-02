@@ -76,8 +76,9 @@ def find_functions(db_path: Path, name: str, path_contains: str | None = None) -
                                  AND c.name = ?)"""
         params.append(class_name)
     if path_contains:
-        sql += " AND v.path LIKE ?"
-        params.append(f"%{path_contains}%")
+        # Compare with forward slashes so pki/workflows matches a Windows path.
+        sql += " AND replace(v.path, char(92), '/') LIKE ?"
+        params.append(f"%{path_contains.replace(chr(92), '/')}%")
     sql += " ORDER BY v.path, v.line"
     with sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True) as conn:
         conn.row_factory = sqlite3.Row
