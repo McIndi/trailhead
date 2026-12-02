@@ -544,8 +544,14 @@ _NOT_TEST_PATH = f"""
   AND replace(path, char(92), '/') NOT LIKE '%/testing/%'
   AND replace(path, char(92), '/') NOT LIKE '%/testsuite/%'
   AND {_BASENAME} NOT LIKE 'test!_%' ESCAPE '!'
-  AND {_BASENAME} NOT LIKE '%!_test.py' ESCAPE '!'
+  AND {_BASENAME} NOT LIKE '%!_test.%' ESCAPE '!'
   AND {_BASENAME} != 'conftest.py'
+  AND {_BASENAME} NOT LIKE '%.test.%'
+  AND {_BASENAME} NOT LIKE '%.spec.%'
+  AND NOT ({_BASENAME} GLOB '*Test.java' OR {_BASENAME} GLOB '*Tests.java'
+           OR {_BASENAME} GLOB '*Test.kt' OR {_BASENAME} GLOB '*Tests.kt'
+           OR {_BASENAME} GLOB '*Test.cs' OR {_BASENAME} GLOB '*Tests.cs'
+           OR {_BASENAME} GLOB '*Test.php' OR {_BASENAME} GLOB '*Tests.php')
 """.strip()
 
 _COVERAGE_TEMPLATES: tuple[QueryTemplate, ...] = (
@@ -637,7 +643,265 @@ ORDER BY total_complexity DESC, m.path;
     ),
 )
 
-_QUERY_TEMPLATES = _QUERY_TEMPLATES + _COVERAGE_TEMPLATES
+# Decorators that change how a definition behaves but don't make it an
+# entry point that something outside the code calls.
+_HOUSEKEEPING_DECORATORS = (
+    "'property', 'staticmethod', 'classmethod', 'abstractmethod', "
+    "'abc.abstractmethod', 'cached_property', 'functools.cached_property', "
+    "'dataclass', 'dataclasses.dataclass', 'contextmanager', "
+    "'contextlib.contextmanager', 'asynccontextmanager', "
+    "'contextlib.asynccontextmanager', 'override', 'typing.override', "
+    "'overload', 'typing.overload', 'wraps', 'total_ordering', "
+    "'functools.total_ordering', 'unique', 'enum.unique', 'final', 'typing.final'"
+)
+
+_STRUCTURE_TEMPLATES: tuple[QueryTemplate, ...] = (
+    QueryTemplate(
+        name="entry_points",
+        category="architecture",
+        title="Entry Points (Decorated Definitions)",
+        description=(
+            "Functions and classes registered by a decorator (web routes, CLI commands, "
+            "plugin hooks, rules) or named in a pyproject.toml entry point, grouped by "
+            "decorator. Housekeeping decorators (property, staticmethod, dataclass, "
+            "functools.*) are left out. Python only. Test code is left out."
+        ),
+        sql=f"""
+WITH decorated AS (
+  SELECT
+    d.value AS decorator,
+    CASE WHEN instr(d.value, '(') > 0
+         THEN substr(d.value, 1, instr(d.value, '(') - 1)
+         ELSE d.value END AS decorator_name,
+    v.label, v.name, v.path, v.line, v.id AS vertex_id
+  FROM vertices v, json_each(json_extract(v.properties_json, '$.decorators')) d
+  WHERE v.label IN ('function', 'class')
+  UNION ALL
+  SELECT
+    c.value AS decorator, 'pyproject.toml' AS decorator_name,
+    v.label, v.name, v.path, v.line, v.id AS vertex_id
+  FROM vertices v, json_each(json_extract(v.properties_json, '$.config_references')) c
+  WHERE v.label IN ('function', 'class')
+)
+SELECT decorator_name, decorator, label, name, path, line, vertex_id
+FROM decorated
+WHERE decorator_name NOT IN ({_HOUSEKEEPING_DECORATORS})
+  AND decorator_name NOT LIKE 'functools.%'
+  AND decorator_name NOT LIKE '%.setter'
+  AND decorator_name NOT LIKE '%.getter'
+  AND decorator_name NOT LIKE '%.deleter'
+  {_NOT_TEST_PATH}
+ORDER BY decorator_name, path, line;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="possibly_dead_functions",
+        category="architecture",
+        title="Possibly Dead Functions",
+        description=(
+            "Python functions that nothing calls or references (no calls or references "
+            "edges in), not named in a pyproject.toml entry point, with no decorators, "
+            "that are not methods, dunders or migration upgrade/downgrade functions. "
+            "Check before deleting: code can still reach a function through getattr() "
+            "or a name built at run time. Test code is left out."
+        ),
+        sql=f"""
+SELECT
+  v.name, v.path, v.line,
+  COALESCE(json_extract(v.properties_json, '$.end_line'), v.line) - v.line + 1 AS lines,
+  v.complexity, v.id AS vertex_id
+FROM vertices v
+WHERE v.label = 'function'
+  AND v.path LIKE '%.py'
+  AND v.name NOT LIKE '!_!_%' ESCAPE '!'
+  AND COALESCE(json_array_length(json_extract(v.properties_json, '$.decorators')), 0) = 0
+  AND COALESCE(json_array_length(json_extract(v.properties_json, '$.config_references')), 0) = 0
+  -- Alembic and Django call a migration's upgrade()/downgrade() by convention.
+  AND NOT (replace(v.path, char(92), '/') LIKE '%/migrations/%'
+           AND v.name IN ('upgrade', 'downgrade'))
+  AND NOT EXISTS (SELECT 1 FROM edges e
+                  WHERE e.in_v_id = v.id AND e.label IN ('calls', 'references', 'has_method'))
+  {_NOT_TEST_PATH.replace("path", "v.path")}
+ORDER BY v.complexity DESC, lines DESC, v.path, v.line;
+""".strip(),
+    ),
+)
+
+_REFACTORING_TEMPLATES: tuple[QueryTemplate, ...] = (
+    QueryTemplate(
+        name="duplicate_function_bodies",
+        category="refactoring",
+        title="Duplicate Function Bodies",
+        description=(
+            "Python functions of 5 or more lines whose bodies are identical once "
+            "comments, docstrings and whitespace are ignored; each group shares a "
+            "body_hash. Candidates for one shared function. Test code is left out."
+        ),
+        sql=f"""
+WITH bodies AS (
+  SELECT
+    v.id AS vertex_id, v.name, v.path, v.line,
+    json_extract(v.properties_json, '$.body_hash') AS body_hash,
+    COALESCE(json_extract(v.properties_json, '$.end_line'), v.line) - v.line + 1 AS lines
+  FROM vertices v
+  WHERE v.label = 'function'
+    AND json_extract(v.properties_json, '$.body_hash') IS NOT NULL
+    {_NOT_TEST_PATH.replace("path", "v.path")}
+),
+groups AS (
+  SELECT body_hash, COUNT(*) AS copies, MAX(lines) AS lines
+  FROM bodies
+  WHERE lines >= 5
+  GROUP BY body_hash
+  HAVING COUNT(*) > 1
+)
+SELECT g.copies, g.lines, b.name, b.path, b.line, b.body_hash, b.vertex_id
+FROM groups g JOIN bodies b ON b.body_hash = g.body_hash
+ORDER BY g.copies * g.lines DESC, b.body_hash, b.path, b.line;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="oversized_functions",
+        category="refactoring",
+        title="Oversized Functions",
+        description=(
+            "Functions of 60 or more lines or complexity 15 or more, ranked by "
+            "lines/40 + complexity/10 + distinct callees/15. Candidates for splitting. "
+            "Test code is left out."
+        ),
+        sql=f"""
+WITH sized AS (
+  SELECT
+    v.id AS vertex_id, v.name, v.path, v.line, v.complexity,
+    COALESCE(json_extract(v.properties_json, '$.end_line'),
+             v.line + LENGTH(COALESCE(json_extract(v.properties_json, '$.source'), ''))
+                    - LENGTH(REPLACE(COALESCE(json_extract(v.properties_json, '$.source'), ''), CHAR(10), '')))
+      - v.line + 1 AS lines,
+    (SELECT COUNT(DISTINCT e.in_v_id) FROM edges e
+      WHERE e.out_v_id = v.id AND e.label = 'calls') AS callees
+  FROM vertices v
+  WHERE v.label = 'function'
+    {_NOT_TEST_PATH.replace("path", "v.path")}
+)
+SELECT
+  name, path, line, lines, complexity, callees,
+  ROUND(lines / 40.0 + COALESCE(complexity, 0) / 10.0 + callees / 15.0, 1) AS score,
+  vertex_id
+FROM sized
+WHERE lines >= 60 OR COALESCE(complexity, 0) >= 15
+ORDER BY score DESC, path, line;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="module_call_cycles",
+        category="refactoring",
+        title="Module Call Cycles",
+        description=(
+            "Groups of source files that call or reference each other in a cycle "
+            "(strongly connected components of exact calls and references between "
+            "files). Function-level imports can hide these from the import graph. "
+            "Test code is left out."
+        ),
+        sql=f"""
+WITH RECURSIVE
+file_edges(src, dst) AS (
+  SELECT DISTINCT a.path, b.path
+  FROM edges e
+  JOIN vertices a ON a.id = e.out_v_id
+  JOIN vertices b ON b.id = e.in_v_id
+  WHERE e.label IN ('calls', 'references')
+    AND COALESCE(json_extract(e.properties_json, '$.resolution'), 'exact') = 'exact'
+    AND a.path != '' AND b.path != '' AND a.path != b.path
+    {_NOT_TEST_PATH.replace("path", "a.path")}
+    {_NOT_TEST_PATH.replace("path", "b.path")}
+),
+reach(src, dst) AS (
+  SELECT src, dst FROM file_edges
+  UNION
+  SELECT r.src, f.dst FROM reach r JOIN file_edges f ON f.src = r.dst
+),
+members(path) AS (
+  SELECT src FROM reach WHERE src = dst
+),
+components AS (
+  SELECT
+    m.path,
+    (SELECT MIN(r.dst) FROM reach r
+      WHERE r.src = m.path
+        AND EXISTS (SELECT 1 FROM reach back WHERE back.src = r.dst AND back.dst = m.path)
+    ) AS component
+  FROM members m
+)
+SELECT
+  (SELECT COUNT(*) FROM components c2 WHERE c2.component = c.component) AS files,
+  c.component, c.path
+FROM components c
+ORDER BY files DESC, c.component, c.path;
+""".strip(),
+    ),
+)
+
+_HISTORY_TEMPLATES: tuple[QueryTemplate, ...] = (
+    QueryTemplate(
+        name="file_hotspots",
+        category="history",
+        title="Change Hotspots (Files)",
+        description=(
+            "Files that change often and hold complex code: commits x total function "
+            "complexity, with line coverage when imported. Needs `th churn import`. "
+            "Test code is left out."
+        ),
+        sql=f"""
+WITH files AS (
+  SELECT
+    m.path,
+    (SELECT COALESCE(SUM(f.complexity), 0) FROM vertices f
+      WHERE f.label = 'function' AND f.path = m.path) AS total_complexity,
+    (SELECT MAX(f.complexity) FROM vertices f
+      WHERE f.label = 'function' AND f.path = m.path) AS max_complexity
+  FROM vertices m
+  WHERE m.label = 'module'
+    {_NOT_TEST_PATH.replace("path", "m.path")}
+)
+SELECT
+  f.path, c.commits, c.authors, c.added + c.deleted AS lines_changed,
+  datetime(c.last_commit_at, 'unixepoch') AS last_change,
+  f.total_complexity, f.max_complexity,
+  (SELECT ROUND(100.0 * SUM(l.hits > 0) / COUNT(*), 1) FROM line_coverage l
+    WHERE l.path = f.path) AS coverage_pct,
+  c.commits * f.total_complexity AS score
+FROM files f JOIN file_churn c ON c.path = f.path
+WHERE f.total_complexity > 0
+ORDER BY score DESC, f.path;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="function_hotspots",
+        category="history",
+        title="Change Hotspots (Functions)",
+        description=(
+            "Complex functions in files that change often: complexity x the file's "
+            "commits, doubled where imported coverage shows none of the function ran. "
+            "Needs `th churn import`; coverage is optional. Test code is left out."
+        ),
+        sql=f"""
+SELECT
+  fc.name, fc.path, fc.line, fc.complexity, c.commits, c.authors, fc.coverage_pct,
+  ROUND(fc.complexity * c.commits
+    * (CASE WHEN fc.measured = 1 AND fc.statements > 0
+            THEN 2.0 - fc.covered * 1.0 / fc.statements ELSE 1.0 END), 1) AS score,
+  fc.vertex_id
+FROM function_coverage fc
+JOIN file_churn c ON c.path = fc.path
+WHERE fc.label = 'function' AND COALESCE(fc.complexity, 0) > 1
+  {_NOT_TEST_PATH.replace("path", "fc.path")}
+ORDER BY score DESC, fc.path, fc.line;
+""".strip(),
+    ),
+)
+
+_QUERY_TEMPLATES = (_QUERY_TEMPLATES + _COVERAGE_TEMPLATES + _STRUCTURE_TEMPLATES
+                    + _REFACTORING_TEMPLATES + _HISTORY_TEMPLATES)
 
 
 def list_query_templates() -> list[dict[str, str]]:

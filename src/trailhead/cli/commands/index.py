@@ -224,7 +224,10 @@ def run(args: argparse.Namespace) -> int:
 def _print_json(graph: PropertyGraph) -> None:
     data = {
         "vertices": [
-            {"id": v.id, "label": v.label, **v.properties}
+            # Properties starting with "_" are adapter scratch state, left out
+            # here as they are when the graph is saved to SQLite.
+            {"id": v.id, "label": v.label,
+             **{k: val for k, val in v.properties.items() if not k.startswith("_")}}
             for v in graph.vertices()
         ],
         "edges": [

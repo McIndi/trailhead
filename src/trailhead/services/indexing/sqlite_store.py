@@ -5,14 +5,17 @@ index in memory, then save/load the graph from one sqlite file on disk.
 """
 from __future__ import annotations
 
+import ast
 import importlib.resources
 import json
+import re
 import sqlite3
 import struct
+import textwrap
 from pathlib import Path
 
 from trailhead.services.embeddings import generate_embeddings
-from trailhead.services.indexing.adapters import has_adapter, parse_file
+from trailhead.services.indexing.adapters import finalize_file, has_adapter, parse_file
 from trailhead.services.indexing.discovery import discover_source_files
 from trailhead.services.indexing.graph import PropertyGraph
 from trailhead.services.indexing.graph import Vertex
@@ -83,6 +86,18 @@ CREATE TABLE IF NOT EXISTS coverage_files (
   path TEXT PRIMARY KEY
 ) WITHOUT ROWID;
 
+-- Change history per file from git (see trailhead.services.indexing.churn):
+-- commits that touched it, lines added and deleted, distinct authors, and
+-- the time of its last commit (Unix seconds).
+CREATE TABLE IF NOT EXISTS file_churn (
+  path TEXT PRIMARY KEY,
+  commits INTEGER NOT NULL,
+  added INTEGER NOT NULL,
+  deleted INTEGER NOT NULL,
+  authors INTEGER NOT NULL,
+  last_commit_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- Coverage of each function and class from body_line through end_line.
 -- Adapters set body_line where the first line must not count: in Python
 -- the def/class line runs when the module is imported, so it would make
@@ -144,6 +159,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             pass  # column/index already exists
 
 _META_EMBEDDING_MODEL = "embedding_model"
+_META_EMBEDDING_TEXT_VERSION = "embedding_text_version"
 
 SUPPORTED_VECTOR_VERTEX_LABELS: frozenset[str] = frozenset(
     {"module", "class", "function", "external"}
@@ -164,10 +180,27 @@ def get_index_model(db_path: Path) -> str | None:
 
 
 def _set_index_model(conn: sqlite3.Connection, model_name: str) -> None:
-    conn.execute(
+    conn.executemany(
         "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-        (_META_EMBEDDING_MODEL, model_name),
+        [(_META_EMBEDDING_MODEL, model_name),
+         (_META_EMBEDDING_TEXT_VERSION, EMBEDDING_TEXT_VERSION)],
     )
+
+
+def embeddings_need_rebuild(db_path: Path) -> bool:
+    """True when the index holds embeddings built from another version of
+    the embedding text (indexes from before versioning count as version 1)."""
+    if not db_path.exists():
+        return False
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        _run_migrations(conn)
+        if conn.execute("SELECT 1 FROM vertex_embeddings LIMIT 1").fetchone() is None:
+            return False
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (_META_EMBEDDING_TEXT_VERSION,)
+        ).fetchone()
+    return (row[0] if row else "1") != EMBEDDING_TEXT_VERSION
 
 
 def persist_graph(
@@ -389,6 +422,7 @@ def reindex_file(
         if resolved_path.exists() and resolved_path.is_file() and has_adapter(resolved_path):
             graph = PropertyGraph()
             parse_file(resolved_path, graph)
+            finalize_file(graph)
             embedding_candidates = _upsert_graph_slice(conn, graph)
             conn.execute(
                 "INSERT OR REPLACE INTO indexed_files(path, mtime_ns) VALUES (?, ?)",
@@ -415,13 +449,79 @@ def reindex_file(
     return int(vertex_count), int(embedding_rows)
 
 
+# The text each vertex is embedded from.  Bump EMBEDDING_TEXT_VERSION when
+# _vertex_text changes: indexes embedded from another version are
+# re-embedded in full (see LiveIndexer.synchronize), never mixed.
+EMBEDDING_TEXT_VERSION = "2"
+_MAX_EMBEDDING_TEXT = 1000
+
+
+def _without_docstring(source: str) -> str:
+    """A Python function's source without its docstring statement.
+
+    Only the leading string statement of the function's body is removed
+    (any quoting style); other string literals, such as a triple-quoted SQL
+    query, stay.  Source that doesn't parse, or a docstring sharing a line
+    with the ``def`` or with the next statement, is returned unchanged.
+    """
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except SyntaxError:
+        return source
+    if not tree.body or not isinstance(tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return source
+    func = tree.body[0]
+    first = func.body[0] if func.body else None
+    if not (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)):
+        return source
+    if first.lineno == func.lineno or first.end_lineno is None:
+        return source
+    if len(func.body) > 1 and func.body[1].lineno == first.end_lineno:
+        return source  # '"Doc."; return x': code shares the docstring's line
+    lines = source.splitlines(keepends=True)
+    return "".join(lines[: first.lineno - 1] + lines[first.end_lineno:])
+
+
+def _words(name: str) -> str:
+    """``get_normal_backup`` and ``getNormalBackup`` → ``get normal backup``."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).replace("_", " ")
+    return " ".join(spaced.lower().split())
+
+
+def _short_location(path: str) -> str:
+    """The last three parts of a path, without the root or drive."""
+    p = Path(path)
+    parts = [part for part in p.parts if part != p.anchor]
+    return "/".join(parts[-3:])
+
+
 def _vertex_text(vertex: Vertex) -> str:
-    name = str(vertex.properties.get("name", ""))
-    path = str(vertex.properties.get("path", ""))
-    line = vertex.properties.get("line")
-    if line is None:
-        return f"{vertex.label} {name} {path}".strip()
-    return f"{vertex.label} {name} {path}:{line}".strip()
+    """What the vertex does, in words: name, location, docstring and code.
+
+    Version 1 embedded only ``label name path:line``, so semantic search
+    matched names.  This also includes the first paragraph of the docstring
+    and, for functions, the source without its docstring, so a query can
+    match what the code does.  Capped at about what the default model reads.
+    """
+    props = vertex.properties
+    name = str(props.get("name", ""))
+    if vertex.label == "external":
+        return f"external module {name}"
+    words = _words(name)
+    lines = [f"{vertex.label} {name}" + (f" ({words})" if words and words != name.lower() else "")]
+    path = str(props.get("path", ""))
+    if path:
+        lines.append(f"in {_short_location(path)}")
+    docstring = props.get("docstring")
+    if isinstance(docstring, str) and docstring.strip():
+        first = docstring.strip().split("\n\n", 1)[0]
+        lines.append(" ".join(first.split())[:400])
+    source = props.get("source")
+    if vertex.label == "function" and isinstance(source, str) and source.strip():
+        code = _without_docstring(source) if docstring and path.endswith(".py") else source
+        lines.append(" ".join(code.split()))
+    return "\n".join(lines)[:_MAX_EMBEDDING_TEXT]
 
 
 def vector_to_blob(values: list[float]) -> bytes:

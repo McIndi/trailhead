@@ -177,6 +177,8 @@ th index . --sqlite-db ./.trailhead/graph.db --embed-model sentence-transformers
 th index . --sqlite-db ./.trailhead/graph.db --embed-model sentence-transformers/all-MiniLM-L6-v2 --embed-cache-dir C:\models\cache
 ```
 
+Each module, class and function is embedded from its name (also split into words: `getNormalBackup` → "get normal backup"), a short location, the first paragraph of its docstring and, for functions, its source without the docstring, up to about 1,000 characters. So `th query similar "fork the process into the background"` can find a function by what it does, not only by its name. Indexes whose embeddings were built from an older version of this text are re-embedded in full the next time `th index` or `th serve` runs with a model.
+
 When `sqlite-vector` can be loaded, trailhead also initializes vector search for the `vertex_embeddings.embedding` column. If extension loading is unavailable on your platform build, embeddings are still stored as Float32 BLOBs in SQLite.
 
 Source discovery respects `.gitignore` and `.trailheadignore` in the indexed directory. Both use gitignore-style patterns, and `.trailheadignore` is applied after `.gitignore` so Trailhead-specific rules take precedence. If you change either ignore file, delete `.trailhead/db.sqlite` and run `th index` again to rebuild the index with the new rules.
@@ -230,6 +232,46 @@ th query template uncovered_functions --output json
 ```
 
 Table output leaves out the long `source` and `docstring` columns unless you name them with `--columns`.
+
+### impact
+
+Show what depends on a function: every caller, direct or not (through `calls` and `references` edges), and the test functions among them. With coverage imported, it also shows the function's measured coverage.
+
+```powershell
+th impact send_request
+th impact claim --path jobs/queue --depth 2
+th impact Store.save --output json
+```
+
+Use `Class.method` to pick a method of one class, and `--path` when several files define the same name.
+
+### review
+
+Review a change before you merge it: the functions it touches, each one's callers, the tests that reach it and its coverage, and the test files to run. It compares the working tree, including uncommitted and untracked files, with the merge base of `--base`.
+
+```powershell
+th index .                                   # so line numbers match the working tree
+th coverage import coverage.json             # optional: measured coverage instead of the call graph
+th review --base main
+th review --base origin/main --output markdown   # paste into a pull request
+pytest $(th review --tests-only)             # run only the tests that reach the change
+```
+
+A changed function is flagged "not covered" when imported coverage says its body never ran. Without coverage, it is flagged "no test found" when no test reaches it through the call graph. Calls the graph can't follow, such as dynamic dispatch and `getattr`, are missed. `th review` warns when a changed file was modified after it was last indexed.
+
+### churn
+
+Import change history from git, so the hotspot templates can rank code that is both complex and changed often. That's where defects tend to concentrate.
+
+```powershell
+th churn import                        # the last 12 months
+th churn import --since "2 years ago"
+th churn import --since ""             # all history
+th query template file_hotspots --limit 20
+th query template function_hotspots --limit 20
+```
+
+It reads `git log --numstat` once and stores, per file, the commits that touched it, the lines added and deleted, the distinct authors and the last change. Merge commits are skipped, and renames are not followed. Commits that touch more than `--max-files` files (default 100), such as a license header or formatter sweep, are skipped because they would make every file look equally changed. Churn is per file; `function_hotspots` gives each function its file's commit count.
 
 ### coverage
 
@@ -295,10 +337,10 @@ The two core tables are:
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | TEXT | UUID |
-| `label` | TEXT | `defines`, `has_method`, `imports`, `calls` |
+| `label` | TEXT | `defines`, `has_method`, `imports`, `calls`, `references` |
 | `out_v_id` | TEXT | Source vertex id |
 | `in_v_id` | TEXT | Target vertex id |
-| `properties_json` | TEXT | `{"resolution": "exact"}` or `{"resolution": "inferred"}` on Python `calls` edges (see below); `{}` otherwise |
+| `properties_json` | TEXT | `{"resolution": "exact"}` or `{"resolution": "inferred"}` on Python `calls` and `references` edges (see below); `{}` otherwise |
 
 Edge labels and their meaning:
 
@@ -308,10 +350,13 @@ Edge labels and their meaning:
 | `has_method` | Class → method |
 | `imports` | Module → external symbol it imports |
 | `calls` | Function → function it calls |
+| `references` | Function, class or module → function it uses as a value (Python) |
 
 For Python, `calls` edges are resolved the way Python resolves names: enclosing function scopes, then the module, then imports (absolute, relative, aliased, star imports and package re-exports); `self.`/`cls.` methods and `super()` through base classes; and `Class.method`. A call such as `mapping.get(...)` on a receiver whose type is unknown is linked only when exactly one method in the project has that name and the name is not a method of a builtin or common standard library type; production code is never linked to test code this way. Those edges have `{"resolution": "inferred"}`; all other Python call edges have `{"resolution": "exact"}`. Calls into builtins and third-party libraries get no edge. Other languages still link calls by name.
 
 Incremental re-indexing keeps the calls within the changed file; calls to and from other files come back on the next full `th index`.
+
+`references` edges (Python) link a function, class or module to a function it uses as a value rather than calls: a callback (`register(handler)`, `Thread(target=self.run)`), a registry entry (`{"x": handler}`), a decorator, a module- or class-level call (`VALUE = build()`), a name in `__all__`, or a `"package.module:function"` string. They are resolved like calls but never inferred. A function named in a `"package.module:function"` value of the nearest `pyproject.toml` (entry points, plugin declarations) gets a `config_references` property listing that file. Python functions and classes also record `decorators` (the decorator expressions, in order), `end_line` and `body_line`; functions also record `body_hash`, a hash of the body that ignores comments, the docstring and whitespace (used by `duplicate_function_bodies`).
 
 **Coverage** (filled by `th coverage import`):
 
@@ -319,6 +364,7 @@ Incremental re-indexing keeps the calls within the changed file; calls to and fr
 |--------------|-------|
 | `line_coverage` | `path`, `line`, `hits`: one row per measurable line; `hits = 0` means it never ran |
 | `coverage_files` | `path`: every file the report mentions, including files with no measurable lines |
+| `file_churn` | `path`, `commits`, `added`, `deleted`, `authors`, `last_commit_at` (Unix seconds), filled by `th churn import` |
 | `function_coverage` | View: each function and class with `statements`, `covered`, `coverage_pct` over its body (the lines after its `def`/`class` line, through `end_line`), and `measured` (0 when its file is not in the report). Nested definitions count toward the enclosing one. |
 
 ```sql
@@ -390,8 +436,10 @@ Templates are pre-built SQL queries runnable without writing any SQL. Categories
 | `quality` | `function_complexity`, `missing_docstrings`, `undocumented_public_api`, `todo_fixme_inventory` |
 | `testing` | `symbols_not_represented_by_tests`, `test_coverage_ratio_by_file`, `largest_untested_symbols` (name matching only, no measurement) |
 | `coverage` | `coverage_risk_hotspots`, `uncovered_functions`, `coverage_by_file`, `unmeasured_files` (measured; need `th coverage import`) |
-| `architecture` | `duplicate_symbol_names`, `dependency_hotspots`, `external_dependency_pressure` |
+| `architecture` | `duplicate_symbol_names`, `dependency_hotspots`, `external_dependency_pressure`, `entry_points`, `possibly_dead_functions` |
 | `calls` | `most_called_functions`, `call_graph_hubs` |
+| `refactoring` | `duplicate_function_bodies`, `oversized_functions`, `module_call_cycles` |
+| `history` | `file_hotspots`, `function_hotspots` (need `th churn import`) |
 | `data_health` | `missing_source_for_functions`, `orphan_edges` |
 
 ### Typical workflow for code exploration

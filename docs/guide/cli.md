@@ -66,6 +66,8 @@ th index . --sqlite-db ./.trailhead/graph.db --embed-model sentence-transformers
 th index . --sqlite-db ./.trailhead/graph.db --embed-model sentence-transformers/all-MiniLM-L6-v2 --embed-cache-dir C:\models\cache
 ```
 
+Each module, class and function is embedded from its name (also split into words: `getNormalBackup` → "get normal backup"), a short location, the first paragraph of its docstring and, for functions, its source without the docstring, up to about 1,000 characters. So `th query similar "fork the process into the background"` can find a function by what it does, not only by its name. Indexes whose embeddings were built from an older version of this text are re-embedded in full the next time `th index` or `th serve` runs with a model.
+
 When `sqlite-vector` can be loaded, trailhead also initializes vector search
 for the `vertex_embeddings.embedding` column. If extension loading is
 unavailable on your platform build, embeddings are still stored as Float32
@@ -130,6 +132,46 @@ th query template uncovered_functions --output json
 ```
 
 Table output leaves out the long `source` and `docstring` columns unless you name them with `--columns`.
+
+## impact
+
+Show what depends on a function: every caller, direct or not (through `calls` and `references` edges), and the test functions among them. With coverage imported, it also shows the function's measured coverage.
+
+```powershell
+th impact send_request
+th impact claim --path jobs/queue --depth 2
+th impact Store.save --output json
+```
+
+Use `Class.method` to pick a method of one class, and `--path` when several files define the same name.
+
+## review
+
+Review a change before you merge it: the functions it touches, each one's callers, the tests that reach it and its coverage, and the test files to run. It compares the working tree, including uncommitted and untracked files, with the merge base of `--base`.
+
+```powershell
+th index .                                   # so line numbers match the working tree
+th coverage import coverage.json             # optional: measured coverage instead of the call graph
+th review --base main
+th review --base origin/main --output markdown   # paste into a pull request
+pytest $(th review --tests-only)             # run only the tests that reach the change
+```
+
+A changed function is flagged "not covered" when imported coverage says its body never ran. Without coverage, it is flagged "no test found" when no test reaches it through the call graph. Calls the graph can't follow, such as dynamic dispatch and `getattr`, are missed. `th review` warns when a changed file was modified after it was last indexed.
+
+## churn
+
+Import change history from git, so the hotspot templates can rank code that is both complex and changed often. That's where defects tend to concentrate.
+
+```powershell
+th churn import                        # the last 12 months
+th churn import --since "2 years ago"
+th churn import --since ""             # all history
+th query template file_hotspots --limit 20
+th query template function_hotspots --limit 20
+```
+
+It reads `git log --numstat` once and stores, per file, the commits that touched it, the lines added and deleted, the distinct authors and the last change. Merge commits are skipped, and renames are not followed. Commits that touch more than `--max-files` files (default 100), such as a license header or formatter sweep, are skipped because they would make every file look equally changed. Churn is per file; `function_hotspots` gives each function its file's commit count.
 
 ## coverage
 
