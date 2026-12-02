@@ -58,6 +58,11 @@ class PythonAdapter(LanguageAdapter):
     def finalize(self, graph: PropertyGraph) -> None:
         resolve_pending_calls(graph)
 
+    def finalize_incremental(self, graph: PropertyGraph) -> None:
+        # One file only: resolve what that file allows (its own calls and
+        # references, pyproject entry points that name it), without inference.
+        resolve_pending_calls(graph, infer=False)
+
 
 def _compute_cyclomatic_complexity(node) -> int:
     """Compute McCabe (cyclomatic) complexity for a function/method node (tree-sitter node)."""
