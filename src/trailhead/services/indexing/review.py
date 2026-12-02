@@ -72,10 +72,12 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
     deleted = False
     # Explicit prefixes: diff.mnemonicPrefix or diff.noprefix in a user's
     # config would otherwise change the a/ and b/ that _header_path strips.
+    # --inter-hunk-context=0: diff.interHunkContext would otherwise merge
+    # nearby hunks with unchanged lines between them.
     pending_old = pending_new = 0  # lines of the current hunk still to read
     for line in run_git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
                      "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
-                     merge_base).splitlines():
+                     "--inter-hunk-context=0", merge_base).splitlines():
         if pending_old or pending_new:
             # Inside a hunk, lines are its payload even when they look like
             # headers: an added "++ x" line reads "+++ x".
@@ -87,6 +89,9 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
                     anchor = None
             elif line.startswith("+") and pending_new:
                 pending_new -= 1
+            elif line.startswith(" "):  # a context line counts on both sides
+                pending_old = max(pending_old - 1, 0)
+                pending_new = max(pending_new - 1, 0)
             continue  # "\\ No newline at end of file" and the like
         if line.startswith("--- "):
             old_path = _header_path(line[4:])
