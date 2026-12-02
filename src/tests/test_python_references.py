@@ -1,0 +1,248 @@
+"""Decorators, references and the templates built on them (Python)."""
+from __future__ import annotations
+
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from trailhead.services.indexing.query import execute_sql_query
+from trailhead.services.indexing.query_templates import get_query_template
+from trailhead.services.indexing.sqlite_store import persist_graph
+from trailhead.services.indexing.walker import index_directory
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+
+
+def _edges(graph, label: str) -> set[tuple[str, str]]:
+    return {(e.out_v.properties["name"], e.in_v.properties["name"]) for e in graph.edges(label)}
+
+
+@pytest.fixture
+def project(tmp_path):
+    def make(files: dict[str, str]):
+        _write(tmp_path, files)
+        return index_directory(tmp_path)
+    return make
+
+
+def _function(graph, name: str):
+    return next(v for v in graph.vertices("function") if v.properties["name"] == name)
+
+
+def test_decorators_are_recorded_in_order_on_one_line(project):
+    graph = project({
+        "mod.py": """
+            import functools
+
+            @app.route(
+                "/x",
+                methods=["GET"],
+            )
+            @functools.cache
+            def handler():
+                pass
+
+            @dataclass(frozen=True)
+            class Point:
+                pass
+
+            def plain():
+                pass
+        """,
+    })
+    assert _function(graph, "handler").properties["decorators"] == [
+        'app.route( "/x", methods=["GET"], )', "functools.cache"]
+    point = next(v for v in graph.vertices("class") if v.properties["name"] == "Point")
+    assert point.properties["decorators"] == ["dataclass(frozen=True)"]
+    assert _function(graph, "plain").properties["decorators"] == []
+
+
+def test_functions_used_as_values_are_references_not_calls(project):
+    graph = project({
+        "mod.py": """
+            import threading
+
+            def callback():
+                pass
+
+            def handler():
+                pass
+
+            def worker():
+                pass
+
+            HANDLERS = {"x": handler}
+
+            class Runner:
+                def run(self):
+                    pass
+
+                def start(self):
+                    threading.Thread(target=self.run).start()
+
+            def main():
+                register(callback)
+                threading.Thread(target=worker)
+        """,
+    })
+    refs = _edges(graph, "references")
+    assert {("main", "callback"), ("main", "worker"), ("mod", "handler"), ("start", "run")} <= refs
+    assert not any(callee in ("callback", "worker", "handler", "run")
+                   for _, callee in _edges(graph, "calls"))
+
+
+def test_module_level_calls_and_decorators_count_as_references(project):
+    graph = project({
+        "pkg/__init__.py": "",
+        "pkg/rules.py": """
+            def rule(name):
+                def wrap(fn):
+                    return fn
+                return wrap
+
+            def build():
+                return 1
+        """,
+        "pkg/use.py": """
+            from pkg.rules import rule, build
+
+            VALUE = build()
+
+            @rule("x")
+            def checked():
+                pass
+        """,
+    })
+    refs = _edges(graph, "references")
+    assert ("use", "build") in refs and ("use", "rule") in refs
+
+
+def test_all_and_module_attr_strings_and_pyproject_entry_points(project, tmp_path):
+    graph = project({
+        "pyproject.toml": """
+            [project.scripts]
+            tool = "pkg.cli:entry"
+        """,
+        "pkg/__init__.py": "",
+        "pkg/cli.py": """
+            __all__ = ["public"]
+
+            def entry():
+                pass
+
+            def public():
+                pass
+
+            def retained():
+                pass
+        """,
+        "pkg/plugin.py": """
+            MANIFEST = {"prune": "pkg.cli:retained", "login": "user:password"}
+        """,
+    })
+    refs = _edges(graph, "references")
+    assert ("cli", "public") in refs
+    assert ("plugin", "retained") in refs
+    assert _function(graph, "entry").properties["config_references"] == [
+        str(tmp_path / "pyproject.toml")]
+
+
+def test_nested_function_calls_are_not_credited_to_the_outer_function(project):
+    graph = project({
+        "mod.py": """
+            def helper():
+                pass
+
+            def outer():
+                def inner():
+                    helper()
+                return inner
+        """,
+    })
+    calls = _edges(graph, "calls")
+    assert ("inner", "helper") in calls
+    assert ("outer", "helper") not in calls
+    assert ("outer", "inner") in _edges(graph, "references")
+
+
+def test_definitions_inside_blocks_and_conditional_alternatives(project):
+    graph = project({
+        "mod.py": """
+            import sys
+
+            if sys.platform == "win32":
+                def main():
+                    pass
+            else:
+                def main():
+                    pass
+
+            def run(items):
+                with open("x") as handle:
+                    def count():
+                        return 1
+                    total = count()
+                main()
+        """,
+    })
+    calls = [(e.out_v.properties["name"], e.in_v.properties["name"], e.in_v.properties["line"])
+             for e in graph.edges("calls")]
+    assert ("run", "count", 13) in calls
+    assert {line for caller, callee, line in calls if callee == "main"} == {5, 8}
+
+
+def test_entry_points_and_possibly_dead_templates(project, tmp_path):
+    graph = project({
+        "pyproject.toml": '[project.scripts]\ntool = "pkg.cli:entry"\n',
+        "pkg/__init__.py": "",
+        "pkg/cli.py": """
+            @blueprint.get("/items")
+            def items():
+                return helper()
+
+            def helper():
+                return 1
+
+            def entry():
+                pass
+
+            def unused(x):
+                if x:
+                    return 1
+                return 2
+
+            class Widget:
+                @property
+                def size(self):
+                    return 1
+
+                def never_called(self):
+                    pass
+        """,
+        "pkg/migrations/versions/0001.py": """
+            def upgrade():
+                pass
+        """,
+        "tests/test_cli.py": """
+            def test_orphan_helper():
+                pass
+
+            def orphan():
+                pass
+        """,
+    })
+    db = tmp_path / "db.sqlite"
+    persist_graph(graph, db)
+
+    _, rows = execute_sql_query(db, get_query_template("entry_points").sql)
+    found = {(r["decorator_name"], r["name"]) for r in rows}
+    assert found == {("blueprint.get", "items"), ("pyproject.toml", "entry")}
+
+    _, rows = execute_sql_query(db, get_query_template("possibly_dead_functions").sql)
+    assert [r["name"] for r in rows] == ["unused"]
