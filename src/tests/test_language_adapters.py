@@ -156,6 +156,13 @@ def test_a_recursive_call_is_not_linked_to_another_file(js):
     assert _calls(index_directory(js)) == set()
 
 
+def test_a_bare_call_is_exact_whatever_calls_came_before_it(js):
+    for order in ("o.helper(); helper();", "helper(); o.helper();"):
+        (js / "main.js").write_text(
+            "function helper() { return 1; }\nfunction main(o) { " + order + " }\n")
+        assert _calls(index_directory(js)) == {("main", "helper", "main.js", "exact")}, order
+
+
 def test_the_own_file_wins_over_other_files(js):
     (js / "a.js").write_text("function save() { return 1; }\n")
     (js / "main.js").write_text("function save() { return 2; }\nfunction main() { return save(); }\n")

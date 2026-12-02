@@ -125,12 +125,15 @@ def resolve_name_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
         path = caller.properties.get("path", "")
         family = _family(path, families)
         caller_is_test = is_test_path(path)
-        linked: set[str] = set()
+        # One edge for each callee, "exact" if any of the calls to it is:
+        # the order of the calls does not change what is stored.
+        linked: dict[str, tuple[Vertex, str]] = {}
 
         def link(callee: Vertex, resolution: str) -> None:
-            if callee.id != caller.id and callee.id not in linked:
-                linked.add(callee.id)
-                graph.add_edge("calls", caller, callee, resolution=resolution)
+            if callee.id == caller.id:
+                return
+            if callee.id not in linked or resolution == "exact":
+                linked[callee.id] = (callee, resolution)
 
         for name, qualified in pending:
             # The caller counts as a function of its file: a recursive call
@@ -156,3 +159,6 @@ def resolve_name_calls(graph: PropertyGraph, *, infer: bool = True) -> None:
             if not caller_is_test and is_test_path(callee.properties.get("path", "")):
                 continue
             link(callee, "inferred")
+
+        for callee, resolution in linked.values():
+            graph.add_edge("calls", caller, callee, resolution=resolution)
