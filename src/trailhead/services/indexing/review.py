@@ -56,14 +56,14 @@ def removed_lines(root: Path, base: str) -> dict[str, set[int]]:
 
 
 def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, set[int]]]:
-    merge_base = runrun_git(root, "merge-base", base, "HEAD").strip()
+    merge_base = run_git(root, "merge-base", base, "HEAD").strip()
     changed: dict[str, set[int]] = {}
     removed: dict[str, set[int]] = {}
     old_path: str | None = None
     current: set[int] | None = None
     current_removed: set[int] | None = None
     deleted = False
-    for line in runrun_git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
+    for line in run_git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
                      "--no-renames", merge_base).splitlines():
         if line.startswith("--- "):
             old_path = _header_path(line[4:])
@@ -87,7 +87,7 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
                     if current_removed is not None and old_count:
                         current_removed.update(range(old_start, old_start + old_count))
                 current.update(range(start, start + count) if count else [max(start, 1)])
-    for name in runrun_git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
+    for name in run_git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
         if not name:
             continue
         path = (root / name).resolve()
