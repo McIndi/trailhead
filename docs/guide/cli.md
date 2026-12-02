@@ -159,6 +159,20 @@ pytest $(th review --tests-only)             # run only the tests that reach the
 
 A changed function is flagged "not covered" when imported coverage says its body never ran. Without coverage, it is flagged "no test found" when no test reaches it through the call graph. Calls the graph can't follow, such as dynamic dispatch and `getattr`, are missed. `th review` warns when a changed file was modified after it was last indexed.
 
+## churn
+
+Import change history from git, so the hotspot templates can rank code that is both complex and changed often. That's where defects tend to concentrate.
+
+```powershell
+th churn import                        # the last 12 months
+th churn import --since "2 years ago"
+th churn import --since ""             # all history
+th query template file_hotspots --limit 20
+th query template function_hotspots --limit 20
+```
+
+It reads `git log --numstat` once and stores, per file, the commits that touched it, the lines added and deleted, the distinct authors and the last change. Merge commits are skipped, and renames are not followed. Commits that touch more than `--max-files` files (default 100), such as a license header or formatter sweep, are skipped because they would make every file look equally changed. Churn is per file; `function_hotspots` gives each function its file's commit count.
+
 ## coverage
 
 Import a test coverage report so queries can use measured coverage. The format is detected from the content: coverage.py JSON (`coverage json`), LCOV (`lcov.info`), or Cobertura XML (`coverage xml`, Jest, coverlet, gocover-cobertura and others).

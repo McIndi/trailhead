@@ -10,31 +10,18 @@ from __future__ import annotations
 import codecs
 import re
 import sqlite3
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from trailhead.services.indexing.git import GitError, repository_root, run_git
 from trailhead.services.indexing.impact import Impact, impact_of
 from trailhead.services.indexing.paths import is_test_path
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-class ReviewError(RuntimeError):
-    """git could not produce the diff (not a repository, unknown ref ...)."""
-
-
-def _git(root: Path, *args: str) -> str:
-    try:
-        # core.quotePath=false: non-ASCII names come through as UTF-8.
-        done = subprocess.run(["git", "-C", str(root), "-c", "core.quotePath=false", *args],
-                              capture_output=True, text=True, encoding="utf-8",
-                              errors="surrogateescape", check=False)
-    except FileNotFoundError as exc:
-        raise ReviewError("git is not installed") from exc
-    if done.returncode != 0:
-        raise ReviewError(done.stderr.strip() or f"git {' '.join(args)} failed")
-    return done.stdout
+# Kept as the name th review's callers catch.
+ReviewError = GitError
 
 
 def _header_path(raw: str) -> str | None:
@@ -51,10 +38,6 @@ def _header_path(raw: str) -> str | None:
     return raw[2:] if raw[:2] in ("a/", "b/") else raw
 
 
-def repository_root(path: Path) -> Path:
-    return Path(_git(path, "rev-parse", "--show-toplevel").strip()).resolve()
-
-
 def changed_lines(root: Path, base: str) -> dict[str, set[int]]:
     """``{absolute path: changed line numbers}`` between the merge base of
     *base* and the working tree, including uncommitted and untracked files.
@@ -63,12 +46,12 @@ def changed_lines(root: Path, base: str) -> dict[str, set[int]]:
     "after line N"), so the function it was taken from still counts as
     changed.
     """
-    merge_base = _git(root, "merge-base", base, "HEAD").strip()
+    merge_base = run_git(root, "merge-base", base, "HEAD").strip()
     changed: dict[str, set[int]] = {}
     old_path: str | None = None
     current: set[int] | None = None
     deleted = False
-    for line in _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
+    for line in run_git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
                      "--no-renames", merge_base).splitlines():
         if line.startswith("--- "):
             old_path = _header_path(line[4:])
@@ -87,7 +70,7 @@ def changed_lines(root: Path, base: str) -> dict[str, set[int]]:
                 else:
                     start, count = int(match.group(3)), int(match.group(4) or 1)
                 current.update(range(start, start + count) if count else [max(start, 1)])
-    for name in _git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
+    for name in run_git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
         if not name:
             continue
         path = (root / name).resolve()
