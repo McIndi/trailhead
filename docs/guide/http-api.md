@@ -81,6 +81,7 @@ Incremental re-indexing keeps the calls within the changed file; calls to and fr
 |--------------|-------|
 | `line_coverage` | `path`, `line`, `hits`: one row per measurable line; `hits = 0` means it never ran |
 | `coverage_files` | `path`: every file the report mentions, including files with no measurable lines |
+| `file_churn` | `path`, `commits`, `added`, `deleted`, `authors`, `last_commit_at` (Unix seconds), filled by `th churn import` |
 | `function_coverage` | View: each function and class with `statements`, `covered`, `coverage_pct` over its body (the lines after its `def`/`class` line, through `end_line`), and `measured` (0 when its file is not in the report). Nested definitions count toward the enclosing one. |
 
 ```sql
@@ -156,6 +157,7 @@ Templates are pre-built SQL queries runnable without writing any SQL. Categories
 | `architecture` | `duplicate_symbol_names`, `dependency_hotspots`, `external_dependency_pressure`, `entry_points`, `possibly_dead_functions` |
 | `calls` | `most_called_functions`, `call_graph_hubs` |
 | `refactoring` | `duplicate_function_bodies`, `oversized_functions`, `module_call_cycles` |
+| `history` | `file_hotspots`, `function_hotspots` (need `th churn import`) |
 | `data_health` | `missing_source_for_functions`, `orphan_edges` |
 
 ## Typical workflow for code exploration

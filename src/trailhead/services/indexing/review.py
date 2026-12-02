@@ -7,14 +7,13 @@ that reach it and its measured coverage (see :mod:`.impact`).
 """
 from __future__ import annotations
 
-import codecs
 import re
 import sqlite3
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from trailhead.services.indexing.adapters import has_adapter, parse_file
+from trailhead.services.indexing.git import GitError, repository_root, run_git, unquote_path
 from trailhead.services.indexing.graph import PropertyGraph
 from trailhead.services.indexing.impact import Impact, impact_of
 from trailhead.services.indexing.paths import is_test_path
@@ -22,21 +21,8 @@ from trailhead.services.indexing.paths import is_test_path
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-class ReviewError(RuntimeError):
-    """git could not produce the diff (not a repository, unknown ref ...)."""
-
-
-def _git(root: Path, *args: str) -> str:
-    try:
-        # core.quotePath=false: non-ASCII names come through as UTF-8.
-        done = subprocess.run(["git", "-C", str(root), "-c", "core.quotePath=false", *args],
-                              capture_output=True, text=True, encoding="utf-8",
-                              errors="surrogateescape", check=False)
-    except FileNotFoundError as exc:
-        raise ReviewError("git is not installed") from exc
-    if done.returncode != 0:
-        raise ReviewError(done.stderr.strip() or f"git {' '.join(args)} failed")
-    return done.stdout
+# Kept as the name th review's callers catch.
+ReviewError = GitError
 
 
 def _header_path(raw: str) -> str | None:
@@ -48,13 +34,8 @@ def _header_path(raw: str) -> str | None:
     raw = raw.rstrip("\n").removesuffix("\t")
     if raw == "/dev/null":
         return None
-    if raw.startswith('"') and raw.endswith('"'):
-        raw = codecs.escape_decode(raw[1:-1].encode("utf-8"))[0].decode("utf-8", "surrogateescape")
+    raw = unquote_path(raw)
     return raw[2:] if raw[:2] in ("a/", "b/") else raw
-
-
-def repository_root(path: Path) -> Path:
-    return Path(_git(path, "rev-parse", "--show-toplevel").strip()).resolve()
 
 
 def changed_lines(root: Path, base: str) -> dict[str, set[int]]:
@@ -80,7 +61,7 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
     removed lines of surviving files, and for each pure deletion the
     new-side line it is anchored after, with the first non-blank line it
     deleted."""
-    merge_base = _git(root, "merge-base", base, "HEAD").strip()
+    merge_base = run_git(root, "merge-base", base, "HEAD").strip()
     changed: dict[str, set[int]] = {}
     removed: dict[str, set[int]] = {}
     anchors: dict[str, dict[int, str]] = {}
@@ -94,7 +75,7 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
     # --inter-hunk-context=0: diff.interHunkContext would otherwise merge
     # nearby hunks with unchanged lines between them.
     pending_old = pending_new = 0  # lines of the current hunk still to read
-    for line in _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
+    for line in run_git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff",
                      "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
                      "--inter-hunk-context=0", merge_base).splitlines():
         if pending_old or pending_new:
@@ -139,7 +120,7 @@ def _parse_diff(root: Path, base: str) -> tuple[dict[str, set[int]], dict[str, s
                 current.update(range(start, start + count) if count else [max(start, 1)])
                 if not count and not deleted and name:
                     anchor = (str((root / name).resolve()), max(start, 1))
-    for name in _git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
+    for name in run_git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
         if not name:
             continue
         path = (root / name).resolve()

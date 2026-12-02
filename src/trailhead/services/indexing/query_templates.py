@@ -841,8 +841,67 @@ ORDER BY files DESC, c.component, c.path;
     ),
 )
 
+_HISTORY_TEMPLATES: tuple[QueryTemplate, ...] = (
+    QueryTemplate(
+        name="file_hotspots",
+        category="history",
+        title="Change Hotspots (Files)",
+        description=(
+            "Files that change often and hold complex code: commits x total function "
+            "complexity, with line coverage when imported. Needs `th churn import`. "
+            "Test code is left out."
+        ),
+        sql=f"""
+WITH files AS (
+  SELECT
+    m.path,
+    (SELECT COALESCE(SUM(f.complexity), 0) FROM vertices f
+      WHERE f.label = 'function' AND f.path = m.path) AS total_complexity,
+    (SELECT MAX(f.complexity) FROM vertices f
+      WHERE f.label = 'function' AND f.path = m.path) AS max_complexity
+  FROM vertices m
+  WHERE m.label = 'module'
+    {_NOT_TEST_PATH.replace("path", "m.path")}
+)
+SELECT
+  f.path, c.commits, c.authors, c.added + c.deleted AS lines_changed,
+  datetime(c.last_commit_at, 'unixepoch') AS last_change,
+  f.total_complexity, f.max_complexity,
+  (SELECT ROUND(100.0 * SUM(l.hits > 0) / COUNT(*), 1) FROM line_coverage l
+    WHERE l.path = f.path) AS coverage_pct,
+  c.commits * f.total_complexity AS score
+FROM files f JOIN file_churn c ON c.path = f.path
+WHERE f.total_complexity > 0
+ORDER BY score DESC, f.path;
+""".strip(),
+    ),
+    QueryTemplate(
+        name="function_hotspots",
+        category="history",
+        title="Change Hotspots (Functions)",
+        description=(
+            "Complex functions in files that change often: complexity x the file's "
+            "commits, doubled where imported coverage shows none of the function ran. "
+            "Needs `th churn import`; coverage is optional. Test code is left out."
+        ),
+        sql=f"""
+SELECT
+  fc.name, fc.path, fc.line, fc.complexity, c.commits, c.authors, fc.coverage_pct,
+  ROUND(fc.complexity * c.commits
+    * (CASE WHEN fc.measured = 1 AND fc.statements > 0
+            THEN 2.0 - fc.covered * 1.0 / fc.statements ELSE 1.0 END), 1) AS score,
+  fc.vertex_id
+FROM function_coverage fc
+JOIN file_churn c ON c.path = fc.path
+WHERE fc.label = 'function' AND COALESCE(fc.complexity, 0) > 1
+  {_NOT_TEST_PATH.replace("path", "fc.path")}
+ORDER BY score DESC, fc.path, fc.line;
+""".strip(),
+    ),
+)
+
 _QUERY_TEMPLATES = (_QUERY_TEMPLATES + _COVERAGE_TEMPLATES + _STRUCTURE_TEMPLATES
-                    + _REFACTORING_TEMPLATES)
+                    + _REFACTORING_TEMPLATES + _HISTORY_TEMPLATES)
 
 
 def list_query_templates() -> list[dict[str, str]]:

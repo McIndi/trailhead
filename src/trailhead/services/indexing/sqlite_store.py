@@ -86,6 +86,18 @@ CREATE TABLE IF NOT EXISTS coverage_files (
   path TEXT PRIMARY KEY
 ) WITHOUT ROWID;
 
+-- Change history per file from git (see trailhead.services.indexing.churn):
+-- commits that touched it, lines added and deleted, distinct authors, and
+-- the time of its last commit (Unix seconds).
+CREATE TABLE IF NOT EXISTS file_churn (
+  path TEXT PRIMARY KEY,
+  commits INTEGER NOT NULL,
+  added INTEGER NOT NULL,
+  deleted INTEGER NOT NULL,
+  authors INTEGER NOT NULL,
+  last_commit_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- Coverage of each function and class from body_line through end_line.
 -- Adapters set body_line where the first line must not count: in Python
 -- the def/class line runs when the module is imported, so it would make
