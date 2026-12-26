@@ -1,0 +1,37 @@
+# On a version tag, build the SBOM and attach it, with LICENSE,
+# THIRD_PARTY_NOTICES.md and the licence texts, to the GitHub release.
+# PyPI publishing is in publish.yml.
+name: Release assets
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    # Needs write to create the release and attach the files to it.
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Build the SBOM
+        run: bash tools/build_sbom.sh
+
+      - name: List the release assets (dry run)
+        run: bash tools/upload_release_assets.sh "$GITHUB_REF_NAME" --dry-run
+
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/upload_release_assets.sh "$GITHUB_REF_NAME"
