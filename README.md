@@ -452,6 +452,14 @@ Templates are pre-built SQL queries runnable without writing any SQL. Categories
 4. **Run quality checks** — use the built-in templates for complexity, missing docs, or dependency hotspots without writing SQL; import coverage to rank risky, untested code.
 5. **Ad-hoc queries** — use `/api/query/sql` with `json_extract` to filter on source content, docstrings, or any property.
 
+## Licences and SBOM
+
+Trailhead is MIT licensed. The wheel bundles no third-party code. The
+dependencies that pip installs are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). CI checks every installed
+package against a licence allow list on each pull request, and each GitHub
+release carries a CycloneDX SBOM. See [sbom/README.md](sbom/README.md).
+
 ## Tests
 
 ```powershell

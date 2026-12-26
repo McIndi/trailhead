@@ -11,3 +11,4 @@ site/
 db.sqlite
 db.sqlite3
 .trailhead/
+sbom/dist/
