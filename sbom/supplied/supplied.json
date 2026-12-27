@@ -1,0 +1,14 @@
+{
+  "tokenizers": {
+    "version": "0.23.3",
+    "source": "https://github.com/huggingface/tokenizers/blob/v0.23.3/LICENSE",
+    "file": "tokenizers-LICENSE.txt",
+    "why": "The wheel ships no licence file. Its metadata says Apache-2.0."
+  },
+  "kernels": {
+    "version": "0.19.3",
+    "source": "https://github.com/huggingface/kernels/blob/v0.19.3/LICENSE",
+    "file": "kernels-LICENSE.txt",
+    "why": "The wheel ships no licence file. Its metadata says Apache-2.0."
+  }
+}

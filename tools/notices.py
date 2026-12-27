@@ -26,6 +26,8 @@ import check_licenses  # noqa: E402
 
 NOTICES = ROOT / "THIRD_PARTY_NOTICES.md"
 PYPROJECT = ROOT / "pyproject.toml"
+# Licence texts copied by hand from upstream for packages whose wheel ships none.
+SUPPLIED = ROOT / "sbom" / "supplied" / "supplied.json"
 
 # Dual licences: the licence we use the package under. Empty today.
 USED_UNDER: dict[str, str] = {}
@@ -190,6 +192,11 @@ def render(boms: list[dict], texts: list[dict]) -> str:
         for key, entry in table.items():
             if entry["files"] and key not in have_text:
                 have_text[key] = entry["files"]
+    supplied = json.loads(SUPPLIED.read_text(encoding="utf-8")) if SUPPLIED.exists() else {}
+    for key, entry in supplied.items():
+        if key in comps and key not in have_text:
+            text = (SUPPLIED.parent / entry["file"]).read_text(encoding="utf-8").replace("\r\n", "\n")
+            have_text[key] = [{"path": f"upstream LICENSE at {entry['version']}, {entry['source']}", "text": text}]
     out = [HEADER, "## Dependencies\n",
            "| Name | Kind | Declared licence | Used under |",
            "| --- | --- | --- | --- |"]
