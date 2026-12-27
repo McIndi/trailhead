@@ -99,7 +99,11 @@ class RealPyproject(unittest.TestCase):
         self.assertIn("Apache-2.0 WITH LLVM-exception", text)
         self.assertIn("torch==2.16.0+cpu", text)
         self.assertIn("a `torch/lib` inventory is needed", text)
-        self.assertEqual(co.open_items(text), [])
+        # One OPEN line holds the publish boundary until Level 2 is done.
+        items = co.open_items(text)
+        self.assertEqual(len(items), 1, items)
+        self.assertIn("Level 2 before any release or PyPI upload", items[0][1])
+        self.assertNotIn("torch 2.16", items[0][1])
 
 
 class CommandLine(unittest.TestCase):

@@ -114,7 +114,15 @@ the Microsoft runtime licence text and whether `vcomp140` falls under the same
 terms as `msvcp140`; full native-library inventories for the Windows and
 macOS wheels; an inventory of the CUDA install and its NVIDIA packages;
 digests of each release artefact; and per-platform wheel inventories for
-every dependency.
+every dependency. This is not a question about torch: Grant's rulings above
+stand.
+
+The next line is the publish boundary. `tools/check_notices_open.py` fails
+while it stands, and `release.yml` and `publish.yml` both run that check, so
+no release asset and no PyPI upload goes out. Remove the line only in the
+pull request that completes the Level 2 items.
+
+* OPEN: Level 2 before any release or PyPI upload: the native-library inventories (libgfortran, libgomp, `torch/lib`, Windows and macOS wheels), the CUDA and NVIDIA package inventory, the digest of each release artefact, and the per-platform wheel inventories are not done. Do the Level 2 follow-up, then remove this line.
 
 ## Dependencies
 

@@ -2,9 +2,11 @@
 python -m unittest discover -s tools -p "test_*.py"
 """
 import re
+import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
 
@@ -31,6 +33,12 @@ class Workflows(unittest.TestCase):
         self.assertRegex(text, r"build:[\s\S]*?needs: test")
         self.assertRegex(text, r"publish-testpypi:[\s\S]*?needs: build")
         self.assertRegex(text, r"publish-pypi:[\s\S]*?needs: publish-testpypi")
+
+
+class PublishBoundary(unittest.TestCase):
+    def test_the_gate_script_blocks_on_the_committed_notices(self):
+        import check_notices_open as co
+        self.assertEqual(co.main([str(Path(__file__).resolve().parents[1] / "THIRD_PARTY_NOTICES.md")]), 1)
 
 
 class TorchInstall(unittest.TestCase):
