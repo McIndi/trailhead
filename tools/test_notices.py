@@ -20,32 +20,63 @@ def bom(*names):
     return {"components": [{"name": n, "version": "1"} for n in names]}
 
 
-class NoticesTable(unittest.TestCase):
-    """Fake pyproject and notices; compares both ways."""
+TABLE_HEAD = "## Dependencies\n\n| Name | Kind | Declared licence | Used under |\n| --- | --- | --- | --- |\n"
 
-    def run_check(self, sbom, table):
-        text = "## Direct dependencies\n\n| Name | Declared licence | Used under |\n| --- | --- | --- |\n"
-        text += "\n".join(f"| {n} | MIT | |" for n in table) + "\n\n## Reviewed packages\n| x | y | z |\n"
+
+class NoticesTable(unittest.TestCase):
+    """Fake pyproject and notices."""
+
+    def run_check(self, sboms, rows):
+        text = TABLE_HEAD + "\n".join(f"| {n} | {k} | MIT | |" for n, k in rows)
+        text += "\n\n## Licence texts\n| x | y | z | w |\n"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "N.md"
             path.write_text(text, encoding="utf-8")
             with mock.patch.object(nt, "NOTICES", path), \
                  mock.patch.object(nt, "direct_dependencies", return_value=["a", "b-c"]):
-                return nt.check(sbom)
+                return nt.check(sboms)
+
+    ROWS = [("a", "Direct"), ("b_c", "Direct"), ("dep", "Transitive")]
 
     def test_matching_table_and_sbom_pass(self):
-        self.assertEqual(self.run_check(bom("a", "b_c", "extra"), ["a", "b_c"]), [])
+        self.assertEqual(self.run_check([bom("a", "b_c", "dep")], self.ROWS), [])
 
-    def test_missing_row_fails(self):
-        self.assertTrue(any("lack: b-c" in p for p in self.run_check(None, ["a"])))
+    def test_missing_direct_row_fails(self):
+        out = self.run_check(None, [("a", "Direct")])
+        self.assertTrue(any("lack a direct dependency: b-c" in p for p in out), out)
 
-    def test_extra_row_fails(self):
-        out = self.run_check(None, ["a", "b-c", "ghost"])
-        self.assertTrue(any("not a dependency: ghost" in p for p in out), out)
+    def test_removed_direct_dependency_fails(self):
+        out = self.run_check(None, self.ROWS + [("ghost", "Direct")])
+        self.assertTrue(any("not in pyproject.toml: ghost" in p for p in out), out)
+
+    def test_transitive_package_without_a_notice_fails(self):
+        out = self.run_check([bom("a", "b_c", "dep", "new-transitive")], self.ROWS)
+        self.assertTrue(any("without a notice: new-transitive" in p for p in out), out)
+
+    def test_other_platform_row_is_allowed(self):
+        self.assertEqual(self.run_check([bom("a", "b_c")], self.ROWS), [])
 
     def test_sbom_without_a_direct_dependency_fails(self):
-        out = self.run_check(bom("a"), ["a", "b-c"])
+        out = self.run_check([bom("a", "dep")], self.ROWS)
         self.assertTrue(any("SBOM lacks a direct dependency: b-c" in p for p in out), out)
+
+
+class Render(unittest.TestCase):
+    def test_texts_grouped_and_missing_text_is_open(self):
+        boms = [{"components": [
+            {"name": "a", "licenses": [{"license": {"id": "MIT"}}]},
+            {"name": "dep1", "licenses": [{"license": {"id": "MIT"}}]},
+            {"name": "dep2", "licenses": [{"license": {"id": "MIT"}}]},
+            {"name": "nolic", "licenses": [{"license": {"id": "MIT"}}]}]}]
+        f = {"path": "licenses/LICENSE", "text": "MIT text\n"}
+        texts = [{"a": {"files": [f]}, "dep1": {"files": [f]}, "dep2": {"files": [f]},
+                  "nolic": {"files": []}}]
+        with mock.patch.object(nt, "direct_dependencies", return_value=["a"]):
+            out = nt.render(boms, texts)
+        self.assertEqual(out.count("MIT text"), 1)
+        self.assertIn("Shipped by: a (licenses/LICENSE); dep1 (licenses/LICENSE); dep2 (licenses/LICENSE)", out)
+        self.assertIn("* OPEN: nolic: no licence file", out)
+        self.assertIn("| dep1 | Transitive | MIT |", out)
 
 
 class RealPyproject(unittest.TestCase):
@@ -59,9 +90,16 @@ class RealPyproject(unittest.TestCase):
     def test_committed_notices_match_pyproject(self):
         self.assertEqual(nt.check(None), [])
 
+    def test_committed_notices_have_the_scope_statement_and_torch_questions(self):
+        text = nt.NOTICES.read_text(encoding="utf-8")
+        self.assertIn("does not cover the default Linux", text)
+        self.assertIn("NVIDIA", text)
+        self.assertRegex(text, r"OPEN: torch 2\.16\.0 ")
+        self.assertRegex(text, r"OPEN: torch 2\.16\.0\+cpu ")
+
 
 class CommandLine(unittest.TestCase):
-    def test_write_needs_an_sbom(self):
+    def test_write_needs_an_sbom_and_texts(self):
         with self.assertRaises(SystemExit) as cm:
             nt.main(["--write"])
         self.assertEqual(cm.exception.code, 2)

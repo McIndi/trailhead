@@ -1,15 +1,15 @@
 """Write or check THIRD_PARTY_NOTICES.md.
 
-    python tools/notices.py --write <python sbom>
+    python tools/notices.py --write <sbom>... --texts <licence-texts.json>...
     python tools/notices.py --check [sbom/dist/trailhead-python.cdx.json]
 
 Trailhead is a library on PyPI. Its wheel holds only Trailhead code, so the
-dependencies are installed by pip and are not pinned here. The package table
-lists the direct dependencies named in pyproject.toml (the base list and every
-extra) with the licence the Python SBOM records for each. The check passes
-only when the table names exactly those packages and, given an SBOM, the SBOM
-holds each of them. It does not need the SBOM tools: pass an SBOM file to
-compare it.
+dependencies are installed by pip and are not pinned here. The table lists
+every package in the SBOMs (direct and transitive) with its declared licence,
+followed by the licence files each package ships. --write takes one SBOM and
+one licence-texts file per platform. The check passes when the table lists
+every direct dependency named in pyproject.toml (base list and extras, not
+dev) and, given SBOMs, every package in them. It does not need the SBOM tools.
 """
 from __future__ import annotations
 
@@ -43,73 +43,94 @@ template. They bundle no third-party code, fonts or scripts. The template
 loads nothing from another site.
 
 The packages below are installed by pip next to Trailhead. They are not
-copied into it. Their versions are not pinned, so each release carries a
-software bill of materials, `trailhead-python.cdx.json` (CycloneDX 1.6 JSON),
-built from a clean install of `trailhead[all-languages]`. It lists every
-package that install pulled in, direct and indirect, with versions. Build and
-check instructions are in `sbom/README.md`.
+copied into it. Their versions are not pinned.
 
-This file is checked against `pyproject.toml` by `python tools/notices.py --check`.
-Do not edit the table by hand: run `python tools/notices.py --write <python sbom>`.
+## What the SBOM and these notices cover
+
+Each release carries a software bill of materials, `trailhead-python.cdx.json`
+(CycloneDX 1.6 JSON). It lists every package, direct and indirect, that this
+command installs on Linux x86-64 with Python 3.14, the day the release is
+built:
+
+    pip install torch --index-url https://download.pytorch.org/whl/cpu
+    pip install "trailhead[all-languages]"
+
+So it covers the CPU build of PyTorch (`torch 2.16.0+cpu` when this file was
+written) and every language extra. It does not cover the default Linux
+install, `pip install trailhead`, which pulls the CUDA build of PyTorch and
+the NVIDIA packages with it. Those packages are outside the SBOM, outside
+this file, and not reviewed. It also does not cover other platforms, other
+Python versions or the `dev` extra. The Windows-only package `colorama` is in
+the notices because the notices were written from a Windows build and a Linux
+build together.
+
+The packages are listed under Dependencies, each with its declared licence.
+The licence text follows under Licence texts, taken from the files in each
+installed package. Build and check instructions are in `sbom/README.md`.
+
+This file is checked against `pyproject.toml` and the SBOM by
+`python tools/notices.py --check`. Do not edit the generated parts by hand:
+run `python tools/notices.py --write <sbom> --texts <licence texts>`.
 
 ## Licence terms that need attention
 
 * MPL-2.0: `pathspec` and `tqdm` (`tqdm` is MPL-2.0 AND MIT). Both stay
-  separate, unmodified pip packages. Sources: https://github.com/cpburnett/python-pathspec
+  separate, unmodified pip packages. Sources: https://github.com/cpburnz/python-pathspec
   and https://github.com/tqdm/tqdm. Changes to MPL files, if ever made, must
   be published.
 * Apache-2.0 components are not modified. Their NOTICE files, where they
-  have one, stay in the installed packages.
+  have one, are in the licence texts below.
+* LGPL-2.1-or-later: `libquadmath` in the Linux scipy wheel, a separate
+  shared library in `scipy.libs`, unmodified, so a user can replace it. Text:
+  `licenses/lgpl-2.1.txt`, in `trailhead-licences.zip` with each release.
+  Source tree, not a version: https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libquadmath
 
-## Bundled shared libraries
+## Bundled shared libraries (known)
 
-These wheels carry other projects' libraries. `tools/check_licenses.py` fails
-if a wheel with a `*.libs` or `*.dylibs` folder has no section here. Names
-and file hashes differ per platform. The lists cover the Linux x86-64 wheel
-and the Windows wheel, read from the files in each wheel at the versions
-named in the Reviewed packages list. Licence texts are in `sbom/licenses` and
-ship with each release next to this file.
+`tools/check_licenses.py` fails if a wheel with a `*.libs` or `*.dylibs`
+folder has no section here. These are the facts read from the wheels. They
+are not a full inventory (see Known gaps).
 
 ### numpy
 
 * `libscipy_openblas64_` (OpenBLAS and LAPACK): BSD-3-Clause and BSD-3-Clause-Open-MPI.
-* `msvcp140` (Windows): Microsoft Visual C++ Redistributable, Microsoft
-  Software License Terms. Shipped only as the unmodified file inside the wheel.
-  * OPEN: msvcp140 (numpy, scikit-learn Windows wheels): notice issue only, the licence is allowed by policy. The text of the Microsoft Software License Terms is not yet in this repository.
+* `msvcp140` (Windows): Microsoft Visual C++ Redistributable, unmodified inside the wheel.
 
 ### scipy
 
 * `libscipy_openblas` (OpenBLAS and LAPACK): BSD-3-Clause and BSD-3-Clause-Open-MPI.
 * `libgfortran` (Linux): GPL-3.0-or-later WITH GCC Runtime Library Exception 3.1.
   Texts: `licenses/gpl-3.0.txt` and `licenses/gcc-runtime-exception-3.1.txt`.
-* `libquadmath` (Linux): LGPL-2.1-or-later. A separate shared library in
-  `scipy.libs`, unmodified, so a user can replace it. Text:
-  `licenses/lgpl-2.1.txt`. Source tree, not a version: https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libquadmath
-  * OPEN: scipy libgfortran and libquadmath: the exact GCC version they were built from, and the source URL for that version.
-  * OPEN: scipy libquadmath: how source is delivered (LGPL offer or link) for release builds.
+* `libquadmath` (Linux): LGPL-2.1-or-later, see above.
 
 ### scikit-learn
 
 * `libgomp` (Linux): GPL-3.0-or-later WITH GCC Runtime Library Exception 3.1.
   Texts: `licenses/gpl-3.0.txt` and `licenses/gcc-runtime-exception-3.1.txt`.
-* `msvcp140` (Windows): Microsoft Visual C++ Redistributable, Microsoft
-  Software License Terms. Shipped only as the unmodified file inside the wheel.
-* `vcomp140` (Windows): Microsoft Visual C++ OpenMP runtime, same terms.
-  * OPEN: scikit-learn vcomp140: policy names msvcp140 only; whether vcomp140 falls under the same redistribution terms.
+* `msvcp140`, `vcomp140` (Windows): Microsoft Visual C++ runtime, unmodified inside the wheel.
 
-### torch
+## Open questions
 
-* The wheel keeps its own libraries in `torch/lib`, not in a `*.libs` folder,
-  so the checker does not see them. The package metadata declares the
-  combined licences of everything it includes (Apache-2.0, BSD-2-Clause,
-  BSD-3-Clause, BSL-1.0, ISC, MIT, Zlib).
-  * OPEN: torch: the files in `torch/lib` per platform and the licence of each (for example the OpenMP runtime) have not been listed.
+These are the OPEN lines. Each names a package, a version and a question for
+Grant. They are allowed in this source repository. `tools/check_notices_open.py`
+fails while any remain, and both release workflows run it, so no release and
+no PyPI upload goes out until they are answered.
 
-## Open items
+* OPEN: torch 2.16.0 (PyPI wheel, as installed on Windows and macOS): the package metadata declares "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib". BSL-1.0 (Boost) is not on the allow list. Is BSL-1.0 allowed, and if not, what is the review step for it?
+* OPEN: torch 2.16.0 (PyPI wheel): the declared expression uses the WITH exception "LLVM-exception", which the checker rejects by design. Is Apache-2.0 WITH LLVM-exception allowed when it is one part of an AND expression, or does each WITH exception need its own policy entry?
+* OPEN: torch 2.16.0+cpu (the CPU build from https://download.pytorch.org/whl/cpu, the build the SBOM and CI use on Linux): it declares the same expression as 2.16.0 and ships the same licence files. Do the answers for 2.16.0 cover this build, or must the +cpu build be reviewed on its own, given that it comes from an index other than PyPI?
+* OPEN: torch 2.16.0 and 2.16.0+cpu: the metadata expression is a combined list for everything torch includes, and the wheel keeps its own libraries in `torch/lib`, outside any `*.libs` folder. Is the declared expression plus the licence files in the package enough for Level 1, or must the libraries in `torch/lib` be listed?
 
-Lines marked OPEN (the word, then a colon, at the start of the item) name a component and the fact that is still
-missing. They are allowed in this source repository. `tools/check_notices_open.py`
-fails a closed-build release while any remain. Trailhead has no closed build.
+## Known gaps (Level 2)
+
+These are not built yet. The repository moves to Level 2 before it ships any
+wheel, binary or image of its own. Until then: the libgfortran and libgomp
+GCC versions and source URLs; LGPL source delivery for scipy `libquadmath`;
+the Microsoft runtime licence text and whether `vcomp140` falls under the same
+terms as `msvcp140`; full native-library inventories for the Windows and
+macOS wheels; an inventory of the CUDA install and its NVIDIA packages;
+digests of each release artefact; and per-platform wheel inventories for
+every dependency.
 """
 
 
@@ -144,24 +165,59 @@ def direct_dependencies() -> list[str]:
     return sorted(names)
 
 
-def _rows(bom: dict) -> list[tuple[str, str, str]]:
-    """Table rows: name, declared licence, used under. Every direct
-    dependency must be in the SBOM, which supplies the licence."""
-    found = {_norm(c["name"]): (c["name"], _lic(c)) for c in bom["components"]}
-    rows = []
-    for name in direct_dependencies():
-        if name not in found:
-            raise SystemExit(f"{name} is in pyproject.toml but not in the SBOM.")
-        rows.append((found[name][0], found[name][1], USED_UNDER.get(name, "")))
-    return sorted(rows, key=lambda r: r[0].lower())
+def _components(boms: list[dict]) -> dict[str, dict]:
+    """Union of the components of the given SBOMs, by normalised name."""
+    found: dict[str, dict] = {}
+    for bom in boms:
+        for c in bom["components"]:
+            found.setdefault(_norm(c["name"]), {"name": c["name"], "licence": _lic(c)})
+    return found
 
 
-def render(bom: dict) -> str:
-    out = [HEADER, "## Direct dependencies\n",
-           "| Name | Declared licence | Used under |",
-           "| --- | --- | --- |"]
-    for name, lic, used in _rows(bom):
-        out.append(f"| {name} | {lic} | {used} |")
+def _fence(text: str) -> str:
+    longest = max([len(m) for m in re.findall(r"~+", text)] + [2])
+    return "~" * (longest + 1)
+
+
+def render(boms: list[dict], texts: list[dict]) -> str:
+    comps = _components(boms)
+    direct = set(direct_dependencies())
+    missing = sorted(d for d in direct if d not in comps)
+    if missing:
+        raise SystemExit(f"in pyproject.toml but not in the SBOM: {', '.join(missing)}")
+    have_text: dict[str, list[dict]] = {}
+    for table in texts:
+        for key, entry in table.items():
+            if entry["files"] and key not in have_text:
+                have_text[key] = entry["files"]
+    out = [HEADER, "## Dependencies\n",
+           "| Name | Kind | Declared licence | Used under |",
+           "| --- | --- | --- | --- |"]
+    for key in sorted(comps, key=str.lower):
+        c = comps[key]
+        kind = "Direct" if key in direct else "Transitive"
+        out.append(f"| {c['name']} | {kind} | {c['licence']} | {USED_UNDER.get(key, '')} |")
+    # Licence texts: one block per distinct text, with every package that ships it.
+    blocks: dict[str, dict] = {}
+    no_text = []
+    for key in sorted(comps, key=str.lower):
+        files = have_text.get(key)
+        if not files:
+            no_text.append(key)
+            continue
+        for f in files:
+            blk = blocks.setdefault(f["text"], {"who": [], "text": f["text"]})
+            label = f"{comps[key]['name']} ({f['path']})"
+            if label not in blk["who"]:
+                blk["who"].append(label)
+    out += ["", "## Licence texts", "",
+            "Each text is a file shipped in the installed package. Identical texts are given once.", ""]
+    for blk in sorted(blocks.values(), key=lambda b: b["who"][0].lower()):
+        fence = _fence(blk["text"])
+        out += ["Shipped by: " + "; ".join(blk["who"]), "", fence, blk["text"].strip("\n"), fence, ""]
+    for key in no_text:
+        out.append(f"* OPEN: {comps[key]['name']}: no licence file in the installed package; "
+                   f"the declared licence is {comps[key]['licence']}. Find the real text.")
     out += ["", "## Reviewed packages", "",
             "Each entry is in `REVIEWED_PACKAGES` in `tools/check_licenses.py`, "
             "by exact version. A new version needs a new entry.", ""]
@@ -170,33 +226,39 @@ def render(bom: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def table_names(text: str) -> set[str]:
-    found = set()
+def table_rows(text: str) -> list[tuple[str, str]]:
+    """(normalised name, kind) for each row of the Dependencies table."""
+    found = []
     in_table = False
     for line in text.splitlines():
         if line.startswith("## "):
-            in_table = line.strip() == "## Direct dependencies"
+            in_table = line.strip() == "## Dependencies"
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if in_table and line.startswith("|") and len(cells) == 3 \
+        if in_table and line.startswith("|") and len(cells) == 4 \
                 and cells[0] not in ("Name", "---"):
-            found.add(_norm(cells[0]))
+            found.append((_norm(cells[0]), cells[1]))
     return found
 
 
-def check(bom: dict | None) -> list[str]:
-    """The notices table must equal the direct dependencies, both ways. Given
-    an SBOM, it must also hold every direct dependency."""
+def check(boms: list[dict] | None) -> list[str]:
+    """The notices must list every direct dependency as Direct and no removed
+    one, and, given SBOMs, every package in them. Extra Transitive rows are
+    allowed: they come from another platform's build."""
     if not NOTICES.exists():
         return ["THIRD_PARTY_NOTICES.md is missing"]
-    have = table_names(NOTICES.read_text(encoding="utf-8"))
+    rows = table_rows(NOTICES.read_text(encoding="utf-8"))
+    names = {n for n, _ in rows}
+    direct_rows = {n for n, k in rows if k == "Direct"}
     want = set(direct_dependencies())
-    problems = [f"notices lack: {n}" for n in sorted(want - have)]
-    problems += [f"notices list something that is not a dependency: {n}" for n in sorted(have - want)]
-    if bom is not None:
+    problems = [f"notices lack a direct dependency: {n}" for n in sorted(want - direct_rows)]
+    problems += [f"notices list a direct dependency that is not in pyproject.toml: {n}"
+                 for n in sorted(direct_rows - want)]
+    for bom in boms or []:
         actual = {_norm(c["name"]) for c in bom["components"]}
+        problems += [f"SBOM package without a notice: {n}" for n in sorted(actual - names)]
         problems += [f"SBOM lacks a direct dependency: {n}" for n in sorted(want - actual)]
-    return problems
+    return sorted(set(problems))
 
 
 def main(argv=None) -> int:
@@ -204,24 +266,27 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("sbom", nargs="?", help="the Python SBOM (CycloneDX JSON); needed by --write")
+    ap.add_argument("--texts", action="append", default=[],
+                    help="licence-texts.json from tools/collect_licence_texts.py (repeat per platform)")
+    ap.add_argument("sbom", nargs="*", help="Python SBOMs (CycloneDX JSON); --write takes one per platform")
     args = ap.parse_args(argv)
     if args.write == args.check:
         ap.error("give exactly one of --write or --check")
-    bom = json.loads(Path(args.sbom).read_text(encoding="utf-8")) if args.sbom else None
+    boms = [json.loads(Path(f).read_text(encoding="utf-8")) for f in args.sbom]
     if args.write:
-        if bom is None:
-            ap.error("--write needs the Python SBOM")
-        NOTICES.write_text(render(bom), encoding="utf-8")
+        if not boms or not args.texts:
+            ap.error("--write needs at least one SBOM and one --texts file")
+        texts = [json.loads(Path(f).read_text(encoding="utf-8")) for f in args.texts]
+        NOTICES.write_text(render(boms, texts), encoding="utf-8")
         print(f"wrote {NOTICES}")
         return 0
-    problems = check(bom)
+    problems = check(boms)
     for p in problems:
         print(p)
     if problems:
-        print("Run: python tools/notices.py --write <python sbom>")
+        print("Run: python tools/notices.py --write <sbom> --texts <licence texts>")
         return 1
-    print("THIRD_PARTY_NOTICES.md matches pyproject.toml.")
+    print("THIRD_PARTY_NOTICES.md matches pyproject.toml and the SBOM.")
     return 0
 
 

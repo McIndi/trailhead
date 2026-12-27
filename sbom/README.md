@@ -13,14 +13,29 @@ The Trailhead wheel holds only Trailhead code and one HTML template. It
 bundles no third-party library, so there is no vendored-files SBOM and no
 npm manifest. The dependencies are installed by pip and are not pinned. The
 SBOM is therefore a snapshot of what an install pulled in on the day of the
-build, on Linux.
+build.
+
+## What the SBOM covers
+
+It covers this install, on Linux x86-64 with Python 3.14:
+
+    pip install torch --index-url https://download.pytorch.org/whl/cpu
+    pip install "trailhead[all-languages]"
+
+That is the CPU build of PyTorch and every language extra. It does not cover
+the default Linux install (`pip install trailhead`), which pulls the CUDA
+build of PyTorch and the NVIDIA packages. Those are outside the SBOM and the
+notices, and not reviewed. It does not cover other platforms, other Python
+versions or the `dev` extra. `THIRD_PARTY_NOTICES.md` says the same.
 
 ## Build
 
     bash tools/build_sbom.sh
 
 The script builds, then runs the licence check and the notices check, and
-exits non-zero if either fails. It makes two throwaway virtual environments:
+exits non-zero if either fails. It also writes `sbom/build/licence-texts.json`
+(not committed), the licence files of every installed package, which feeds the
+notices. It makes two throwaway virtual environments:
 one with Trailhead and its dependencies, one with the pinned tools in
 `tools/requirements-sbom.txt`. Use `--generate-only` to write the files and
 skip the checks when a dependency change has made the notices stale. Never
@@ -47,6 +62,12 @@ a disallowed option, and a package with no usable metadata need a
 `REVIEWED_PACKAGES` entry for the exact version in `tools/check_licenses.py`.
 A wheel that bundles shared libraries needs a section in `THIRD_PARTY_NOTICES.md`.
 
+Level 1 release gate: a line in the notices that starts with OPEN names a
+fact still missing. `python tools/check_notices_open.py` fails while any
+remain. Both `release.yml` and `publish.yml` run it, and the PyPI jobs need
+it, so no release asset and no PyPI upload goes out while one remains. The
+repository moves to Level 2 before it ships any wheel, binary or image.
+
 Because dependencies are not pinned, the check can fail on a pull request that
 changes nothing: an upstream package released a new version. Review it, then
 add an entry for the new version.
@@ -55,9 +76,10 @@ add an entry for the new version.
 
 1. Edit `pyproject.toml`.
 2. Run the check. Add a `REVIEWED_PACKAGES` entry, with the reason, if it asks.
-3. Build the SBOM with `bash tools/build_sbom.sh --generate-only`.
-4. Regenerate the notices: `python tools/notices.py --write sbom/dist/trailhead-python.cdx.json`.
+3. Build the SBOM and the licence texts on Windows and on Linux:
+   `bash tools/build_sbom.sh --generate-only`. Keep `sbom/dist/trailhead-python.cdx.json`
+   and `sbom/build/licence-texts.json` from each platform. (The `Licences`
+   workflow uploads the Linux pair as the `sbom` artifact.)
+4. Regenerate the notices from both:
+   `python tools/notices.py --write linux-sbom.json windows-sbom.json --texts linux-texts.json --texts windows-texts.json`.
 5. Run the full `bash tools/build_sbom.sh`. It now passes the checks, as CI does.
-
-Lines in the notices that start with OPEN name a fact still missing.
-`python tools/check_notices_open.py` lists them and fails while any remain.

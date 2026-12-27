@@ -86,22 +86,21 @@ ALLOWED = {_norm(x).casefold() for x in _SPDX + _LEGACY}
 REVIEWED_PACKAGES: dict[tuple[str, str], str] = {
     ("pathspec", "1.1.1"): (
         "MPL-2.0. Used unmodified as an installed package. No MPL file is "
-        "changed. Source: https://github.com/cpburnett/python-pathspec."),
+        "changed. Source: https://github.com/cpburnz/python-pathspec."),
     ("tqdm", "4.70.2"): (
         "MPL-2.0 AND MIT. Used unmodified as an installed package. No MPL "
         "file is changed. Source: https://github.com/tqdm/tqdm."),
     ("torch", "2.16.0"): (
-        "The licence expression joins Apache-2.0, Apache-2.0 WITH "
-        "LLVM-exception, BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, MIT and "
-        "Zlib. Every part is on the allow list; the checker rejects the "
-        "LLVM-exception clause. Installed unmodified by pip, not bundled. "
-        "Files in torch/lib are listed as OPEN in THIRD_PARTY_NOTICES.md."),
+        "Provisional. The licence expression joins Apache-2.0, "
+        "Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, BSL-1.0, "
+        "ISC, MIT and Zlib. BSL-1.0 is not on the allow list and the checker "
+        "rejects the WITH clause. Entered only so the source build can run "
+        "while the questions are open; see the OPEN lines for torch in "
+        "THIRD_PARTY_NOTICES.md. They block every release."),
     ("torch", "2.16.0+cpu"): (
-        "The licence expression joins Apache-2.0, Apache-2.0 WITH "
-        "LLVM-exception, BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, MIT and "
-        "Zlib. Every part is on the allow list; the checker rejects the "
-        "LLVM-exception clause. The CPU build from the PyTorch index, as the README recommends on Linux. Installed unmodified by pip, not bundled. "
-        "Files in torch/lib are listed as OPEN in THIRD_PARTY_NOTICES.md."),
+        "Provisional. The CPU build from the PyTorch index. Same expression "
+        "and same open questions as torch 2.16.0; see the OPEN lines for "
+        "torch in THIRD_PARTY_NOTICES.md. They block every release."),
     ("scipy", "1.18.1"): (
         "The License field is the BSD-3-Clause text followed by the texts "
         "of bundled code; the classifier says BSD License. The Linux wheel "

@@ -42,6 +42,9 @@ python -m venv "$work/tools"
   --spec-version 1.6 --output-format JSON --mc-type library \
   --output-reproducible --validate \
   --output-file "$out/trailhead-python.cdx.json"
+# Licence files from the installed packages, for tools/notices.py --write.
+mkdir -p "$root/sbom/build"
+"$(py "$work/runtime")" "$root/tools/collect_licence_texts.py" "$root/sbom/build/licence-texts.json"
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$out/"
 # A release asset must be a file, so the licence texts travel in one archive.
 rm -f "$out/trailhead-licences.zip"
