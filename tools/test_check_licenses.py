@@ -32,6 +32,32 @@ class AllowList(unittest.TestCase):
                     "Apache-2.0 OR BSD-3-Clause", "MIT AND (ISC OR Zlib)"):
             self.assertEqual(problems("ok", "1", **{"License-Expression": lic}), [], lic)
 
+    def test_bsl_and_the_llvm_pair_pass(self):
+        self.assertEqual(problems("a", "1", **{"License-Expression": "BSL-1.0"}), [])
+        torch = ("Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause "
+                 "AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib")
+        self.assertEqual(problems("a", "1", **{"License-Expression": torch}), [])
+        self.assertEqual(problems("a", "1", **{"License-Expression": "Apache-2.0 WITH LLVM-exception"}), [])
+
+    def test_unknown_with_pairs_fail(self):
+        for lic in ("Apache-2.0 WITH Classpath-exception-2.0", "MIT WITH LLVM-exception",
+                    "GPL-3.0-or-later WITH GCC-exception-3.1",
+                    "Apache-2.0 AND MIT WITH Bison-exception-2.2",
+                    "Apache-2.0 WITH LLVM-exception-2"):
+            self.assertTrue(problems("a", "1", **{"License-Expression": lic}), lic)
+
+    def test_and_needs_every_term_alone(self):
+        self.assertTrue(problems("a", "1", **{"License-Expression": "MIT AND LGPL-3.0-only"}))
+        self.assertTrue(problems("a", "1", **{"License-Expression":
+            "Apache-2.0 WITH LLVM-exception AND GPL-3.0-only"}))
+
+    def test_torch_cpu_has_its_own_entry_by_exact_version(self):
+        self.assertIn(("torch", "2.16.0+cpu"), cl.REVIEWED_PACKAGES)
+        self.assertNotIn(("torch", "2.16.0"), cl.REVIEWED_PACKAGES)
+        why = cl.REVIEWED_PACKAGES[("torch", "2.16.0+cpu")]
+        for word in ("download.pytorch.org/whl/cpu", "hash", "no PyPI"):
+            self.assertIn(word, why)
+
     def test_blocked_fail(self):
         for lic in ("GPL-3.0-only", "AGPL-3.0-or-later", "SSPL-1.0", "EUPL-1.2",
                     "CC-BY-SA-4.0", "CC-BY-NC-4.0", "CC-BY-ND-4.0",

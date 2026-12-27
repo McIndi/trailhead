@@ -17,14 +17,14 @@ copied into it. Their versions are not pinned.
 
 Each release carries a software bill of materials, `trailhead-python.cdx.json`
 (CycloneDX 1.6 JSON). It lists every package, direct and indirect, that this
-command installs on Linux x86-64 with Python 3.14, the day the release is
-built:
+command sequence installs on Linux x86-64 with Python 3.14, the day the
+release is built (`tools/install_runtime.sh`):
 
-    pip install torch --index-url https://download.pytorch.org/whl/cpu
-    pip install "trailhead[all-languages]"
+    pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r tools/requirements-torch.txt
+    pip install -c tools/constraints-torch.txt "trailhead[all-languages]"
 
-So it covers the CPU build of PyTorch (`torch 2.16.0+cpu` when this file was
-written) and every language extra. It does not cover the default Linux
+So it covers the CPU build of PyTorch (`torch 2.16.0+cpu`, pinned by hash) and
+every language extra. It does not cover the default Linux
 install, `pip install trailhead`, which pulls the CUDA build of PyTorch and
 the NVIDIA packages with it. Those packages are outside the SBOM, outside
 this file, and not reviewed. It also does not cover other platforms, other
@@ -48,6 +48,9 @@ run `python tools/notices.py --write <sbom> --texts <licence texts>`.
   be published.
 * Apache-2.0 components are not modified. Their NOTICE files, where they
   have one, are in the licence texts below.
+* BSL-1.0 (Boost Software License 1.0): part of the torch licence
+  expression, allowed. Text: `licenses/bsl-1.0.txt`, in
+  `trailhead-licences.zip` with each release.
 * LGPL-2.1-or-later: `libquadmath` in the Linux scipy wheel, a separate
   shared library in `scipy.libs`, unmodified, so a user can replace it. Text:
   `licenses/lgpl-2.1.txt`, in `trailhead-licences.zip` with each release.
@@ -77,17 +80,30 @@ are not a full inventory (see Known gaps).
   Texts: `licenses/gpl-3.0.txt` and `licenses/gcc-runtime-exception-3.1.txt`.
 * `msvcp140`, `vcomp140` (Windows): Microsoft Visual C++ runtime, unmodified inside the wheel.
 
-## Open questions
+## Rulings on torch (Grant)
 
-These are the OPEN lines. Each names a package, a version and a question for
-Grant. They are allowed in this source repository. `tools/check_notices_open.py`
-fails while any remain, and both release workflows run it, so no release and
-no PyPI upload goes out until they are answered.
-
-* OPEN: torch 2.16.0 (PyPI wheel, as installed on Windows and macOS): the package metadata declares "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib". BSL-1.0 (Boost) is not on the allow list. Is BSL-1.0 allowed, and if not, what is the review step for it?
-* OPEN: torch 2.16.0 (PyPI wheel): the declared expression uses the WITH exception "LLVM-exception", which the checker rejects by design. Is Apache-2.0 WITH LLVM-exception allowed when it is one part of an AND expression, or does each WITH exception need its own policy entry?
-* OPEN: torch 2.16.0+cpu (the CPU build from https://download.pytorch.org/whl/cpu, the build the SBOM and CI use on Linux): it declares the same expression as 2.16.0 and ships the same licence files. Do the answers for 2.16.0 cover this build, or must the +cpu build be reviewed on its own, given that it comes from an index other than PyPI?
-* OPEN: torch 2.16.0 and 2.16.0+cpu: the metadata expression is a combined list for everything torch includes, and the wheel keeps its own libraries in `torch/lib`, outside any `*.libs` folder. Is the declared expression plus the licence files in the package enough for Level 1, or must the libraries in `torch/lib` be listed?
+* torch 2.16.0 (PyPI) and 2.16.0+cpu declare the expression "Apache-2.0 AND
+  Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND
+  BSL-1.0 AND ISC AND MIT AND Zlib". BSL-1.0 (Boost Software License 1.0) is
+  allowed. Its text is `licenses/bsl-1.0.txt` in `trailhead-licences.zip`.
+* Each WITH pair needs its own allow-list entry. The checker knows one:
+  "Apache-2.0 WITH LLVM-exception", which only adds permissions. Any other
+  WITH pair fails. In an AND expression every term must pass alone, and an
+  allowed WITH pair counts as one term.
+* The answers for 2.16.0 cover 2.16.0+cpu. It has its own entry in
+  `REVIEWED_PACKAGES` (exact version string `2.16.0+cpu`) with these
+  conditions. torch is pinned by hash in `tools/requirements-torch.txt`. It
+  comes from https://download.pytorch.org/whl/cpu only, as an explicit
+  index with no fallback to PyPI. No other package resolves from that index,
+  and torch cannot resolve from PyPI by name, because the constraint
+  `torch==2.16.0+cpu` in `tools/constraints-torch.txt` has a local version PyPI
+  lacks. `tools/install_runtime.sh` does this, and CI and the SBOM build use it.
+* The libraries inside `torch/lib` are not listed. At Level 1 the declared
+  expression plus the licence files in the package are enough. That holds
+  while the Trailhead wheel is pure Python and only declares torch as a
+  dependency. If Trailhead ever ships an image, a bundle or a wheel that
+  contains torch or other compiled code, a `torch/lib` inventory is needed
+  at Level 2.
 
 ## Known gaps (Level 2)
 
@@ -9430,6 +9446,5 @@ Each entry is in `REVIEWED_PACKAGES` in `tools/check_licenses.py`, by exact vers
 
 * `pathspec 1.1.1`: MPL-2.0. Used unmodified as an installed package. No MPL file is changed. Source: https://github.com/cpburnz/python-pathspec.
 * `scipy 1.18.1`: The License field is the BSD-3-Clause text followed by the texts of bundled code; the classifier says BSD License. The Linux wheel bundles LGPL libquadmath (LGPL-2.1-or-later) as a separate shared library in scipy.libs, unmodified, replaceable. Its libgfortran is GPL-3.0-or-later with the GCC Runtime Library Exception. See THIRD_PARTY_NOTICES.md.
-* `torch 2.16.0`: Provisional. The licence expression joins Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, MIT and Zlib. BSL-1.0 is not on the allow list and the checker rejects the WITH clause. Entered only so the source build can run while the questions are open; see the OPEN lines for torch in THIRD_PARTY_NOTICES.md. They block every release.
-* `torch 2.16.0+cpu`: Provisional. The CPU build from the PyTorch index. Same expression and same open questions as torch 2.16.0; see the OPEN lines for torch in THIRD_PARTY_NOTICES.md. They block every release.
+* `torch 2.16.0+cpu`: The CPU build from https://download.pytorch.org/whl/cpu. The licence expression is the same as torch 2.16.0 on PyPI: Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, MIT and Zlib, now all on the allow list (Grant's ruling covers this build). Conditions: install it by hash (tools/requirements-torch.txt), from that index only with no PyPI fallback, and let no other package resolve from that index (tools/install_runtime.sh). Scope: Linux x86-64, Python 3.14, no CUDA. Not bundled in trailhead's wheel.
 * `tqdm 4.70.2`: MPL-2.0 AND MIT. Used unmodified as an installed package. No MPL file is changed. Source: https://github.com/tqdm/tqdm.

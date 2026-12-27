@@ -33,5 +33,34 @@ class Workflows(unittest.TestCase):
         self.assertRegex(text, r"publish-pypi:[\s\S]*?needs: publish-testpypi")
 
 
+class TorchInstall(unittest.TestCase):
+    TOOLS = Path(__file__).resolve().parent
+
+    def test_torch_is_pinned_by_hash_with_the_local_version(self):
+        text = (self.TOOLS / "requirements-torch.txt").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^torch==2\.16\.0\+cpu \\")
+        self.assertRegex(text, r"--hash=sha256:[0-9a-f]{64}")
+        for line in text.splitlines():
+            if line.strip() and not line.startswith(("#", " ", "torch==")):
+                self.fail(f"only torch belongs in this file: {line}")
+
+    def test_constraint_cannot_be_met_from_pypi(self):
+        text = (self.TOOLS / "constraints-torch.txt").read_text(encoding="utf-8")
+        self.assertIn("torch==2.16.0+cpu", text)
+
+    def test_install_uses_the_index_only_for_torch(self):
+        text = (self.TOOLS / "install_runtime.sh").read_text(encoding="utf-8")
+        self.assertIn("--require-hashes", text)
+        self.assertIn("--no-deps", text)
+        self.assertIn("--index-url https://download.pytorch.org/whl/cpu", text)
+        self.assertNotIn("extra-index-url", text)
+        self.assertNotIn("--index-url", text.split("-c tools/constraints-torch.txt")[1])
+        self.assertIn("-c tools/constraints-torch.txt", text)
+
+    def test_ci_and_the_sbom_build_use_it(self):
+        self.assertIn("install_runtime.sh", (WORKFLOWS / "licences.yml").read_text(encoding="utf-8"))
+        self.assertIn("install_runtime.sh", (self.TOOLS / "build_sbom.sh").read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

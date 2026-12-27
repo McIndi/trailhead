@@ -90,12 +90,16 @@ class RealPyproject(unittest.TestCase):
     def test_committed_notices_match_pyproject(self):
         self.assertEqual(nt.check(None), [])
 
-    def test_committed_notices_have_the_scope_statement_and_torch_questions(self):
+    def test_committed_notices_have_the_scope_statement_and_the_rulings(self):
         text = nt.NOTICES.read_text(encoding="utf-8")
         self.assertIn("does not cover the default Linux", text)
         self.assertIn("NVIDIA", text)
-        self.assertRegex(text, r"OPEN: torch 2\.16\.0 ")
-        self.assertRegex(text, r"OPEN: torch 2\.16\.0\+cpu ")
+        self.assertIn("Linux x86-64 with Python 3.14", text)
+        self.assertIn("BSL-1.0", text)
+        self.assertIn("Apache-2.0 WITH LLVM-exception", text)
+        self.assertIn("torch==2.16.0+cpu", text)
+        self.assertIn("a `torch/lib` inventory is needed", text)
+        self.assertEqual(co.open_items(text), [])
 
 
 class CommandLine(unittest.TestCase):

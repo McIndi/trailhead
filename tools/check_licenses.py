@@ -12,7 +12,8 @@ Run it in an environment that holds only trailhead and its dependencies
 
 Policy (McIndi, approved 2026-12-23). Accepted without review: MIT, MIT-0,
 BSD-2-Clause, BSD-3-Clause, ISC, Zlib, 0BSD, Unlicense, CC0-1.0, Apache-2.0,
-PSF, HPND, ZPL-2.1, TCL, BlueOak-1.0.0, OLDAP-2.8. LGPL, MPL-2.0, dual licences with an option outside this
+PSF, HPND, ZPL-2.1, TCL, BlueOak-1.0.0, OLDAP-2.8, BSL-1.0, and the
+exact pair "Apache-2.0 WITH LLVM-exception". LGPL, MPL-2.0, dual licences with an option outside this
 list, CC BY and packages with no licence metadata need a REVIEWED_PACKAGES
 entry for the exact version, with the reason. A wheel that bundles another
 project's shared libraries needs a section in THIRD_PARTY_NOTICES.md listing
@@ -61,7 +62,11 @@ from importlib import metadata
 _SPDX = [
     "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Apache-2.0",
     "PSF-2.0", "Zlib", "Unlicense", "0BSD", "Python-2.0", "HPND", "ZPL-2.1",
-    "TCL", "BlueOak-1.0.0", "OLDAP-2.8",
+    "TCL", "BlueOak-1.0.0", "OLDAP-2.8", "BSL-1.0",
+    # A WITH pair is allowed only as the exact string listed here. It is one
+    # term. Any other WITH pair fails, because its leaf has spaces and is not
+    # on this list. Each new pair needs its own entry and a ruling.
+    "Apache-2.0 WITH LLVM-exception",
     "CC0-1.0", "CNRI-Python",
 ]
 _LEGACY = [
@@ -90,17 +95,16 @@ REVIEWED_PACKAGES: dict[tuple[str, str], str] = {
     ("tqdm", "4.70.2"): (
         "MPL-2.0 AND MIT. Used unmodified as an installed package. No MPL "
         "file is changed. Source: https://github.com/tqdm/tqdm."),
-    ("torch", "2.16.0"): (
-        "Provisional. The licence expression joins Apache-2.0, "
-        "Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, BSL-1.0, "
-        "ISC, MIT and Zlib. BSL-1.0 is not on the allow list and the checker "
-        "rejects the WITH clause. Entered only so the source build can run "
-        "while the questions are open; see the OPEN lines for torch in "
-        "THIRD_PARTY_NOTICES.md. They block every release."),
     ("torch", "2.16.0+cpu"): (
-        "Provisional. The CPU build from the PyTorch index. Same expression "
-        "and same open questions as torch 2.16.0; see the OPEN lines for "
-        "torch in THIRD_PARTY_NOTICES.md. They block every release."),
+        "The CPU build from https://download.pytorch.org/whl/cpu. The "
+        "licence expression is the same as torch 2.16.0 on PyPI: "
+        "Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, "
+        "BSD-3-Clause, BSL-1.0, ISC, MIT and Zlib, now all on the allow list "
+        "(Grant's ruling covers this build). Conditions: install it by hash "
+        "(tools/requirements-torch.txt), from that index only with no PyPI "
+        "fallback, and let no other package resolve from that index "
+        "(tools/install_runtime.sh). Scope: Linux x86-64, Python 3.14, no "
+        "CUDA. Not bundled in trailhead's wheel."),
     ("scipy", "1.18.1"): (
         "The License field is the BSD-3-Clause text followed by the texts "
         "of bundled code; the classifier says BSD License. The Linux wheel "

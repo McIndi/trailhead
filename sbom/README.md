@@ -19,10 +19,13 @@ build.
 
 It covers this install, on Linux x86-64 with Python 3.14:
 
-    pip install torch --index-url https://download.pytorch.org/whl/cpu
-    pip install "trailhead[all-languages]"
+    pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r tools/requirements-torch.txt
+    pip install -c tools/constraints-torch.txt "trailhead[all-languages]"
 
-That is the CPU build of PyTorch and every language extra. It does not cover
+That is the CPU build of PyTorch (`torch 2.16.0+cpu`, pinned by hash, from the
+PyTorch index only, never from PyPI) and every language extra.
+`bash tools/install_runtime.sh <python>` runs both steps; CI and the SBOM
+build use it. It does not cover
 the default Linux install (`pip install trailhead`), which pulls the CUDA
 build of PyTorch and the NVIDIA packages. Those are outside the SBOM and the
 notices, and not reviewed. It does not cover other platforms, other Python
@@ -36,7 +39,7 @@ The script builds, then runs the licence check and the notices check, and
 exits non-zero if either fails. It also writes `sbom/build/licence-texts.json`
 (not committed), the licence files of every installed package, which feeds the
 notices. It makes two throwaway virtual environments:
-one with Trailhead and its dependencies, one with the pinned tools in
+one with Trailhead and its dependencies (by `tools/install_runtime.sh`), one with the pinned tools in
 `tools/requirements-sbom.txt`. Use `--generate-only` to write the files and
 skip the checks when a dependency change has made the notices stale. Never
 use it for a release.

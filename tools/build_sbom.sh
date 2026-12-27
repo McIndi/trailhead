@@ -27,12 +27,10 @@ py() { if [ -e "$(bin "$1")/python.exe" ]; then echo "$(bin "$1")/python.exe"; e
 # Runtime environment, without pip so it holds only trailhead and what it
 # pulls in. Dependencies are not pinned, so this is a snapshot of the day.
 python -m venv --without-pip "$work/runtime"
-# The CPU build of PyTorch first, as the README tells Linux users. The default
-# Linux install pulls the CUDA build and NVIDIA libraries under NVIDIA's own
-# licence terms, which this repository has not reviewed.
-python -m pip --python "$(py "$work/runtime")" install -q torch --index-url https://download.pytorch.org/whl/cpu
-# A relative path, because Windows pip does not read Git Bash paths.
-(cd "$root" && python -m pip --python "$(py "$work/runtime")" install -q ".[all-languages]")
+# torch from the PyTorch CPU index only, by hash, then the rest from PyPI.
+# See tools/install_runtime.sh. The default Linux install pulls the CUDA build
+# and NVIDIA libraries under NVIDIA's own licence terms, which are not covered.
+bash "$root/tools/install_runtime.sh" "$(py "$work/runtime")"
 
 # Pinned SBOM tools in their own environment.
 python -m venv "$work/tools"

@@ -27,14 +27,12 @@ jobs:
           python-version: "3.14"
 
       # No pip in the environment, so it holds only trailhead and what it
-      # pulls in. Every language extra, as a user of all-languages gets.
+      # pulls in, with every language extra. torch comes from the PyTorch CPU
+      # index only, by hash; the rest from PyPI. See tools/install_runtime.sh.
       - name: Install trailhead and its dependencies
         run: |
           python -m venv --without-pip "$RUNNER_TEMP/runtime"
-          # CPU PyTorch first, as the README says. The default Linux install
-          # pulls the CUDA build and NVIDIA libraries, which are not reviewed.
-          python -m pip --python "$RUNNER_TEMP/runtime/bin/python" install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip --python "$RUNNER_TEMP/runtime/bin/python" install ".[all-languages]"
+          bash tools/install_runtime.sh "$RUNNER_TEMP/runtime/bin/python"
 
       - name: Test the licence tools
         run: python -m unittest discover -s tools -p "test_*.py"
