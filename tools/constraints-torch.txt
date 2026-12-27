@@ -1,0 +1,4 @@
+# Used when trailhead and the rest are installed from PyPI. torch is already
+# installed from the PyTorch index. This pin has a local version (+cpu) that
+# PyPI does not have, so pip fails instead of fetching torch from PyPI.
+torch==2.16.0+cpu
